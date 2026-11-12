@@ -829,6 +829,52 @@ pub(super) fn display_span(parse: &impl FullParseLike, range: TextRange) -> MelS
     }
 }
 
+pub(crate) fn source_width(data: &[u8], offset: usize, encoding: SourceEncoding) -> usize {
+    let lead = match encoding {
+        SourceEncoding::Utf8 => false,
+        SourceEncoding::Cp932 => matches!(data[offset], 0x81..=0x9f | 0xe0..=0xfc),
+        SourceEncoding::Gbk => matches!(data[offset], 0x81..=0xfe),
+    };
+    if lead && data.get(offset + 1).is_some_and(|byte| *byte != b'\n') {
+        2
+    } else {
+        1
+    }
+}
+
+pub fn ambiguous_double_byte_ranges(bytes: &[u8]) -> Vec<(MelSourceEncoding, MelSpan)> {
+    let mut ranges = Vec::new();
+    if bytes.is_ascii() {
+        return ranges;
+    }
+    for encoding in [SourceEncoding::Cp932, SourceEncoding::Gbk] {
+        let mut start = 0;
+        while start < bytes.len() {
+            let width = source_width(bytes, start, encoding);
+            let end = start + width;
+            if width == 2 {
+                let trail = bytes[start + 1];
+                if trail.is_ascii() && !trail.is_ascii_alphanumeric() {
+                    ranges.push((map_source_encoding(encoding), MelSpan { start, end }));
+                }
+            }
+            start = end;
+        }
+    }
+    ranges
+}
+
+pub(crate) fn ambiguous_double_byte_diagnostic(bytes: &[u8]) -> Option<MelParseDiagnostic> {
+    let (_, span) = ambiguous_double_byte_ranges(bytes).into_iter().next()?;
+    Some(MelParseDiagnostic {
+        stage: MelDiagnosticStage::Decode,
+        message: Cow::Borrowed(
+            "MEL source has ambiguous double-byte sequences and requires conservative audit coverage",
+        ),
+        span,
+    })
+}
+
 pub(super) fn map_source_encoding(encoding: SourceEncoding) -> MelSourceEncoding {
     match encoding {
         SourceEncoding::Utf8 => MelSourceEncoding::Utf8,

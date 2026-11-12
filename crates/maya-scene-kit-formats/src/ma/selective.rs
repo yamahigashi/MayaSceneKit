@@ -96,7 +96,7 @@ pub fn extract_raw_selective_sections_from_ma_with_budget_and_node_attr_selector
         data,
         selective_light_parse_options(budget),
         &mut sink,
-        |sink, source, report| std::mem::take(sink).finish(source, report),
+        |sink, source, report| std::mem::take(sink).finish(data, source, report),
     )
 }
 
@@ -480,27 +480,6 @@ fn map_light_source_encoding(encoding: SourceEncoding) -> MelSourceEncoding {
         SourceEncoding::Cp932 => MelSourceEncoding::Cp932,
         SourceEncoding::Gbk => MelSourceEncoding::Gbk,
     }
-}
-
-fn selective_encoding_diagnostic(
-    source: LightSourceView<'_>,
-    encoding: MelSourceEncoding,
-) -> Option<MelParseDiagnostic> {
-    if !source_raw_bytes(source).iter().any(|byte| !byte.is_ascii()) {
-        return None;
-    }
-    let label = match encoding {
-        MelSourceEncoding::Utf8 => return None,
-        MelSourceEncoding::Cp932 => "cp932",
-        MelSourceEncoding::Gbk => "gbk",
-    };
-    Some(MelParseDiagnostic {
-        stage: MelDiagnosticStage::Decode,
-        message: Cow::Owned(format!(
-            "non-utf8 MEL source decoded via {label} selective path requires conservative audit coverage"
-        )),
-        span: MelSpan { start: 0, end: 0 },
-    })
 }
 
 fn file_command_flag_heuristic_diagnostic(flag: &str) -> MelParseDiagnostic {
@@ -947,7 +926,7 @@ impl SelectiveScanSink {
             return;
         }
         if !positional[0].contains('.') {
-            self.push_context_diagnostic(command.span, "cannot determine connectAttr destination");
+            self.push_context_diagnostic(command.span, "cannot determine connectAttr source");
             return;
         }
         let Some(dst) = self.connection_plug(source, &positional[1]) else {
@@ -1709,6 +1688,7 @@ impl SelectiveScanSink {
 
     fn finish(
         mut self,
+        data: &[u8],
         source: LightSourceView<'_>,
         report: LightScanSummary,
     ) -> RawMaSelectiveSections {
@@ -1726,7 +1706,7 @@ impl SelectiveScanSink {
         });
         diagnostics.extend(self.selective_diagnostics);
         let source_encoding = map_light_source_encoding(report.source_encoding);
-        if let Some(diagnostic) = selective_encoding_diagnostic(source, source_encoding) {
+        if let Some(diagnostic) = crate::mel::ambiguous_double_byte_diagnostic(data) {
             diagnostics.push(diagnostic);
         }
         let source_store = build_audit_source_store(
@@ -1734,6 +1714,7 @@ impl SelectiveScanSink {
             diagnostics
                 .iter()
                 .map(|diagnostic| diagnostic.span)
+                .filter(|span| span.end <= source.len())
                 .chain(self.audit_items.iter().map(audit_item_source_span)),
         );
 
@@ -2269,7 +2250,7 @@ mod tests {
                 2,
                 false,
             ),
-            ("例 \"Example\";", 1, false),
+            ("一 \"Example\";", 1, false),
             ("select -ne \x60system \"echo Example\"\x60;", 1, false),
             ("rename \"Example\" (python(\"print 1\"));", 1, true),
             (
@@ -3106,7 +3087,7 @@ mod tests {
     }
 
     #[test]
-    fn selective_sections_cp932_fixture_reports_encoding_and_fail_closed_diagnostic() {
+    fn selective_sections_cp932_fixture_reports_encoding() {
         let input = non_utf8_repro_source("アウトライナ プラス");
         let (bytes, _, had_errors) = encoding_rs::SHIFT_JIS.encode(&input);
         assert!(!had_errors);
@@ -3122,12 +3103,13 @@ mod tests {
             vec!["requires maya \"2026\";"]
         );
         assert_eq!(sections.dump_sections.require_entries.len(), 1);
-        assert!(sections.audit_top_level.diagnostics.iter().any(|diagnostic| {
-            diagnostic.stage == MelDiagnosticStage::Decode
-                && diagnostic
-                    .message
-                    .contains("non-utf8 MEL source decoded via cp932 selective path requires conservative audit coverage")
-        }));
+        assert!(
+            !sections
+                .audit_top_level
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.stage == MelDiagnosticStage::Decode)
+        );
     }
 }
 

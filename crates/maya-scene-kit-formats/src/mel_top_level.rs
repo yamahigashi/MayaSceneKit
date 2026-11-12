@@ -64,16 +64,22 @@ pub fn collect_top_level_facts_from_bytes_with_budget(
     bytes: &[u8],
     budget: &MelParseBudget,
 ) -> MelTopLevelFacts {
-    if *budget == MelParseBudget::default() {
-        return top_level_facts_from_shared_parse(parse_shared_bytes(bytes));
-    }
-    top_level_facts_from_shared_parse(parse_shared_source_with_options(
-        Arc::<str>::from(String::from_utf8_lossy(bytes).into_owned()),
-        ParseOptions {
-            budgets: budget.to_parse_budgets(),
-            ..ParseOptions::default()
-        },
-    ))
+    let parse = if *budget == MelParseBudget::default() {
+        parse_shared_bytes(bytes)
+    } else {
+        parse_shared_source_with_options(
+            Arc::<str>::from(String::from_utf8_lossy(bytes).into_owned()),
+            ParseOptions {
+                budgets: budget.to_parse_budgets(),
+                ..ParseOptions::default()
+            },
+        )
+    };
+    let mut facts = top_level_facts_from_shared_parse(parse);
+    facts
+        .diagnostics
+        .extend(super::ambiguous_double_byte_diagnostic(bytes));
+    facts
 }
 
 pub fn collect_top_level_audit_candidates_from_bytes(bytes: &[u8]) -> MelAuditTopLevelFacts {

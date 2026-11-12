@@ -127,16 +127,22 @@ pub fn collect_call_facts_from_bytes_with_budget(
     bytes: &[u8],
     budget: &MelParseBudget,
 ) -> MelParseFacts {
-    if *budget == MelParseBudget::default() {
-        return call_facts_from_shared_parse(parse_shared_bytes(bytes));
-    }
-    call_facts_from_shared_parse(parse_shared_source_with_options(
-        Arc::<str>::from(String::from_utf8_lossy(bytes).into_owned()),
-        ParseOptions {
-            budgets: budget.to_parse_budgets(),
-            ..ParseOptions::default()
-        },
-    ))
+    let parse = if *budget == MelParseBudget::default() {
+        parse_shared_bytes(bytes)
+    } else {
+        parse_shared_source_with_options(
+            Arc::<str>::from(String::from_utf8_lossy(bytes).into_owned()),
+            ParseOptions {
+                budgets: budget.to_parse_budgets(),
+                ..ParseOptions::default()
+            },
+        )
+    };
+    let mut facts = call_facts_from_shared_parse(parse);
+    facts
+        .diagnostics
+        .extend(super::ambiguous_double_byte_diagnostic(bytes));
+    facts
 }
 
 fn call_facts_from_parse(parse: Parse) -> MelParseFacts {
