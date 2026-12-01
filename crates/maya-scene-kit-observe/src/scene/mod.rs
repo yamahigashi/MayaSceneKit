@@ -49,8 +49,8 @@ pub(crate) mod public {
         inspect::{MbInspectNode, MbInspectOptions, MbInspectReport},
         paths::{
             PathKind, ScenePathEntry, ScenePathMeta, ScenePathResolution,
-            ScenePathResolutionStatus, ScenePathValueStyle, ScenePathsReport,
-            SceneSourceFingerprint,
+            ScenePathResolutionStatus, ScenePathUnresolvedReason, ScenePathValueStyle,
+            ScenePathsReport, SceneSourceFingerprint,
         },
         recovery::{
             AngularAttrKind, MbRecoveryBundle, recover_mb_scene,
@@ -83,7 +83,8 @@ pub use self::{
     public::{AsciiDecodePolicy, OperationMode, SceneFormat, ValidationState},
     query::resolve::{
         SceneFileIdentity, ScenePathResolutionContext, SceneResourceResolver,
-        find_scene_workspace_root, path_relative_to_root, scene_path_value_style,
+        find_scene_workspace_root, path_relative_to_root, scene_path_literal_style,
+        scene_path_value_style,
     },
     source::{
         ExecutionObservationBundle, LoadOptions, Loader, ObservationBundle, ReadStability,

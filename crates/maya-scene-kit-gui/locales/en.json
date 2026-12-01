@@ -249,6 +249,7 @@
   "path_table.dedup": "Show dedup",
   "path_table.show_all": "Show all rows",
   "path_form.rel": "Rel",
+  "path_form.var": "Var",
   "path_form.abs": "Abs",
   "path_type.reference": "Reference",
   "path_type.file": "File",

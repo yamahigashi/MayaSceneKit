@@ -16352,3 +16352,172 @@ fn replace_only_preview_mixed_entry_shows_skip_reasons() {
     assert_mixed_preview_skip_reasons(false, false);
     assert_mixed_preview_skip_reasons(true, false);
 }
+
+fn variable_test_row(workspace: &Path, value: &str) -> SceneRow {
+    fs::write(workspace.join("workspace.mel"), "").unwrap();
+    let scene = workspace.join("TestScene.ma");
+    fs::write(&scene, format!("//Maya ASCII 2026 scene\ncreateNode file -n \"Example\";\n    setAttr \".ftn\" -type \"string\" \"{value}\";\n")).unwrap();
+    let mut row = test_row(1, &scene);
+    row.selected = true;
+    row.paths_report = Some(collect_scene_paths(&scene, PathKind::File).unwrap());
+    row.refresh_path_resolution_cache();
+    row
+}
+
+#[gpui::test]
+fn absolute_conversion_skips_existing_literal_variable_target(cx: &mut TestAppContext) {
+    let workspace = tempdir().unwrap();
+    fs::create_dir(workspace.path().join("$SAMPLE_ROOT")).unwrap();
+    fs::write(workspace.path().join("$SAMPLE_ROOT/Example.ma"), "").unwrap();
+    let row = variable_test_row(workspace.path(), "$SAMPLE_ROOT/Example.ma");
+    assert_eq!(absolute_override_value_for_entry(&row, 0), None);
+    assert_eq!(
+        workspace_relative_override_value_for_entry(
+            &row,
+            0,
+            PathCollectRewriteMode::WorkspaceDoubleSlashRelative
+        ),
+        None
+    );
+    let (shell, visual_cx) = open_test_shell(cx);
+    visual_cx.update(|window, app| {
+        shell.update(app, |shell, cx| {
+            shell.rows = vec![row];
+            shell.convert_path_targets_to_absolute(vec![(1, 0)], window, cx);
+            assert!(shell.rows[0].staged.overrides().is_empty());
+        });
+    });
+}
+
+#[test]
+fn variable_target_in_path_model_is_unresolved_and_excluded_from_missing_count() {
+    let workspace = tempdir().unwrap();
+    let row = variable_test_row(workspace.path(), "$SAMPLE_ROOT/Example.ma");
+    assert_eq!(missing_path_count_for_row(&row), Some(0));
+    let model = build_path_table_model(
+        &[row],
+        &[0],
+        &test_state(workspace.path(), ""),
+        None,
+        &BTreeSet::new(),
+        false,
+        "",
+        &default_path_type_filter(),
+        &default_path_form_filter(),
+        &default_path_resolution_filter(),
+        default_path_sort(),
+    );
+    let [entry] = model.rows.as_slice() else {
+        panic!("expected one path row")
+    };
+    assert_eq!(
+        entry.resolution_badge,
+        Some(PathResolutionBadge::Unresolved)
+    );
+    assert_eq!(
+        super::path_form_for_style(entry.value_style.unwrap()),
+        PathFormFilter::Var
+    );
+}
+
+#[test]
+fn variable_conversion_eligibility_follows_staged_value() {
+    let workspace = tempdir().unwrap();
+    let mut row = variable_test_row(workspace.path(), "Sample.ma");
+    row.staged = Staged::Replace {
+        source: row
+            .paths_report
+            .as_ref()
+            .and_then(|report| report.source.clone()),
+        overrides: BTreeMap::from([(0, "$SAMPLE_ROOT/Example.ma".to_owned())]),
+        preview: None,
+        artifact: None,
+    };
+    assert_eq!(absolute_override_value_for_entry(&row, 0), None);
+    test_overrides(&mut row.staged).insert(0, "Example.ma".into());
+    assert_eq!(
+        absolute_override_value_for_entry(&row, 0),
+        Some(
+            workspace
+                .path()
+                .join("Example.ma")
+                .to_string_lossy()
+                .replace('\\', "/")
+        )
+    );
+}
+
+#[gpui::test]
+fn picking_workspace_file_preserves_double_slash_in_variable_row(cx: &mut TestAppContext) {
+    let workspace = tempdir().unwrap();
+    let root = workspace.path().to_string_lossy().replace('\\', "/");
+    let row = variable_test_row(
+        workspace.path(),
+        &format!("{root}//sourceimages/$SAMPLE_ROOT/Sample.tx"),
+    );
+    let selected = workspace.path().join("sourceimages/Example.tx");
+    fs::create_dir(selected.parent().unwrap()).unwrap();
+    fs::write(&selected, "").unwrap();
+
+    let (shell, visual_cx) = open_test_shell(cx);
+    visual_cx.update(|window, app| {
+        shell.update(app, |shell, cx| {
+            shell.rows = vec![row];
+            shell.begin_path_edit(vec![(1, 0)], window, cx);
+            shell.select_path_edit_file(window, cx);
+        });
+    });
+    visual_cx.run_until_parked();
+    visual_cx.simulate_path_prompt_selection(|_| Some(vec![selected]));
+    visual_cx.run_until_parked();
+    visual_cx.update(|_, app| {
+        assert_eq!(
+            shell.read(app).rows[0].staged.overrides().get(&0),
+            Some(&format!("{root}//sourceimages/Example.tx"))
+        );
+    });
+}
+
+#[gpui::test]
+fn workspace_relative_conversion_preserves_variable_rows_and_dirty_state(cx: &mut TestAppContext) {
+    let workspace = tempdir().unwrap();
+    let literal = "$SAMPLE_ROOT/Example.tx";
+    fs::create_dir(workspace.path().join("$SAMPLE_ROOT")).unwrap();
+    fs::write(workspace.path().join(literal), "").unwrap();
+    let clean = variable_test_row(workspace.path(), literal);
+    let second_workspace = tempdir().unwrap();
+    fs::create_dir(second_workspace.path().join("$SAMPLE_ROOT")).unwrap();
+    fs::write(second_workspace.path().join(literal), "").unwrap();
+    let mut staged = variable_test_row(second_workspace.path(), "Sample.tx");
+    staged.id = 2;
+    let overrides = BTreeMap::from([(0, literal.to_owned())]);
+    staged.staged = Staged::Replace {
+        source: staged
+            .paths_report
+            .as_ref()
+            .and_then(|report| report.source.clone()),
+        overrides: overrides.clone(),
+        preview: None,
+        artifact: None,
+    };
+    let (shell, visual_cx) = open_test_shell(cx);
+    visual_cx.update(|window, app| {
+        shell.update(app, |shell, cx| {
+            shell.rows = vec![clean, staged];
+            shell.convert_path_targets_to_workspace_relative(
+                vec![(1, 0), (2, 0)],
+                PathCollectRewriteMode::WorkspaceDoubleSlashRelative,
+                window,
+                cx,
+            );
+        });
+    });
+    visual_cx.run_until_parked();
+    visual_cx.update(|_, app| {
+        let rows = &shell.read(app).rows;
+        assert!(rows[0].staged.overrides().is_empty());
+        assert!(!rows[0].dirty());
+        assert_eq!(rows[1].staged.overrides(), &overrides);
+        assert!(rows[1].dirty());
+    });
+}

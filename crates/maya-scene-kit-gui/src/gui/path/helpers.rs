@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use maya_scene_kit_observe::scene::path_relative_to_root;
+use maya_scene_kit_observe::scene::{path_relative_to_root, scene_path_value_style};
 
 use super::super::*;
 
@@ -213,6 +213,9 @@ pub(in crate::gui) fn workspace_relative_override_value_for_entry(
 ) -> Option<String> {
     let workspace_root = row.scene_workspace_root.as_deref()?;
     let current_value = effective_path_value_for_entry(row, entry_index)?;
+    if scene_path_value_style(&current_value) == ScenePathValueStyle::Variable {
+        return None;
+    }
     let fallback = row.path_resolution_fallback(entry_index, &current_value);
     let resolution = row
         .path_resolution(entry_index, &current_value)
@@ -230,6 +233,9 @@ pub(in crate::gui) fn absolute_override_value_for_entry(
     entry_index: usize,
 ) -> Option<String> {
     let current_value = effective_path_value_for_entry(row, entry_index)?;
+    if scene_path_value_style(&current_value) == ScenePathValueStyle::Variable {
+        return None;
+    }
     let fallback = row.path_resolution_fallback(entry_index, &current_value);
     let resolution = row
         .path_resolution(entry_index, &current_value)

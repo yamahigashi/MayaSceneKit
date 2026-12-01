@@ -146,17 +146,21 @@ pub(super) fn render_paths_filter_bar(
                 }),
         )
         .children(
-            [PathFormFilter::Rel, PathFormFilter::Abs]
-                .into_iter()
-                .map(|filter| {
-                    let selected = shell.path_form_filter.contains(&filter);
-                    path_form_filter_button(
-                        path_form_filter_label(i18n, filter),
-                        filter,
-                        selected,
-                        view.clone(),
-                    )
-                }),
+            [
+                PathFormFilter::Rel,
+                PathFormFilter::Abs,
+                PathFormFilter::Var,
+            ]
+            .into_iter()
+            .map(|filter| {
+                let selected = shell.path_form_filter.contains(&filter);
+                path_form_filter_button(
+                    path_form_filter_label(i18n, filter),
+                    filter,
+                    selected,
+                    view.clone(),
+                )
+            }),
         )
         .children(
             [PathResolutionBadge::Exists, PathResolutionBadge::Missing]
@@ -627,7 +631,7 @@ pub(super) fn path_form_filter_button(
     let (background, foreground) = if selected {
         match filter {
             PathFormFilter::Rel => (ACCENT_SOFT, ACCENT),
-            PathFormFilter::Abs => (PANEL_ALT_BG, TEXT),
+            PathFormFilter::Abs | PathFormFilter::Var => (PANEL_ALT_BG, TEXT),
         }
     } else {
         (PANEL_BG, MUTED)

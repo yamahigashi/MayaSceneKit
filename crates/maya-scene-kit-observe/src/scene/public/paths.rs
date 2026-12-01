@@ -26,6 +26,8 @@ pub enum ScenePathValueStyle {
     DoubleSlashWorkspaceRelative,
     /// A UNC/network absolute path.
     UncAbsolute,
+    /// A value containing variable notation.
+    Variable,
 }
 
 /// Resolution outcome for a scene path value.
@@ -34,6 +36,16 @@ pub enum ScenePathResolutionStatus {
     Exists,
     Missing,
     Unresolved,
+}
+
+/// Reason a path value could not be resolved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ScenePathUnresolvedReason {
+    NoBaseDirectory,
+    EmptyRelativePath,
+    UndefinedVariables { names: Vec<String> },
+    NotationNotExpandedOnThisPlatform,
+    MultiLocationVariable { names: Vec<String> },
 }
 
 /// Resolved path facts for a raw scene path value.
@@ -45,6 +57,7 @@ pub struct ScenePathResolution {
     pub resolved_path: Option<PathBuf>,
     /// Resolution status for the candidate path.
     pub status: ScenePathResolutionStatus,
+    pub unresolved_reason: Option<ScenePathUnresolvedReason>,
 }
 
 /// One discovered path entry from a scene.

@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use maya_scene_kit_observe::scene::scene_path_value_style;
+use maya_scene_kit_observe::scene::scene_path_literal_style;
 
 use super::{
     super::*,
@@ -348,12 +348,10 @@ impl GuiShell {
                     continue;
                 }
 
-                let value_style =
-                    path_value_style_for_entry(row, target.entry_index, &current_value);
                 let next_value = write_back_selected_scene_path(
                     hit,
                     row.scene_workspace_root.as_deref(),
-                    value_style,
+                    scene_path_literal_style(&current_value),
                 );
                 if next_value == current_value {
                     continue;
@@ -443,18 +441,4 @@ impl GuiShell {
             cx.notify();
         });
     }
-}
-
-fn path_value_style_for_entry(
-    row: &SceneRow,
-    entry_index: usize,
-    current_value: &str,
-) -> ScenePathValueStyle {
-    row.path_resolution(entry_index, current_value)
-        .map(|resolution| resolution.style)
-        .or_else(|| {
-            row.path_resolution_fallback(entry_index, current_value)
-                .map(|resolution| resolution.style)
-        })
-        .unwrap_or_else(|| scene_path_value_style(current_value))
 }

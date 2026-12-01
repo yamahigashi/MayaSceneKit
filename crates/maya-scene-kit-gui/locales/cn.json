@@ -249,6 +249,7 @@
   "path_table.dedup": "合并重复项",
   "path_table.show_all": "显示全部行",
   "path_form.rel": "Rel",
+  "path_form.var": "变量",
   "path_form.abs": "Abs",
   "path_type.reference": "引用",
   "path_type.file": "文件",

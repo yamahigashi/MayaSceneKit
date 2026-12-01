@@ -762,10 +762,7 @@ pub(super) fn build_path_table_model_with_order_snapshot(
                 let is_dirty = row.staged.overrides().contains_key(&entry_index)
                     || path_owner_delete_dirty_for_entry(row, entry_index);
                 let resolution = row.path_resolution(entry_index, &value).cloned();
-                let value_style = resolution
-                    .as_ref()
-                    .map(|resolution| resolution.style)
-                    .unwrap_or_else(|| scene_path_value_style(&value));
+                let value_style = scene_path_value_style(&value);
                 let path_form = path_form_for_style(value_style);
                 let resolution_badge =
                     resolution
@@ -1086,7 +1083,11 @@ pub(super) fn default_path_type_filter() -> BTreeSet<PathTypeFilter> {
 }
 
 pub(super) fn default_path_form_filter() -> BTreeSet<PathFormFilter> {
-    BTreeSet::from([PathFormFilter::Rel, PathFormFilter::Abs])
+    BTreeSet::from([
+        PathFormFilter::Rel,
+        PathFormFilter::Abs,
+        PathFormFilter::Var,
+    ])
 }
 
 pub(super) fn default_path_resolution_filter() -> BTreeSet<PathResolutionBadge> {
@@ -1118,6 +1119,7 @@ pub(super) fn path_form_for_style(style: ScenePathValueStyle) -> PathFormFilter 
             PathFormFilter::Rel
         }
         ScenePathValueStyle::Absolute | ScenePathValueStyle::UncAbsolute => PathFormFilter::Abs,
+        ScenePathValueStyle::Variable => PathFormFilter::Var,
     }
 }
 

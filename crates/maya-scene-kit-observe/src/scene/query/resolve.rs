@@ -3,7 +3,10 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use crate::scene::paths::{ScenePathResolution, ScenePathResolutionStatus, ScenePathValueStyle};
+use super::path_variables::{Platform, scan};
+use crate::scene::paths::{
+    ScenePathResolution, ScenePathResolutionStatus, ScenePathUnresolvedReason, ScenePathValueStyle,
+};
 
 fn has_windows_drive_prefix(value: &str) -> bool {
     let bytes = value.as_bytes();
@@ -14,6 +17,15 @@ fn has_windows_drive_prefix(value: &str) -> bool {
 }
 
 pub fn scene_path_value_style(value: &str) -> ScenePathValueStyle {
+    if scan(value, Platform::host()).is_empty() {
+        scene_path_literal_style(value)
+    } else {
+        ScenePathValueStyle::Variable
+    }
+}
+
+/// Classifies the literal path spelling without interpreting variable notation.
+pub fn scene_path_literal_style(value: &str) -> ScenePathValueStyle {
     if value.starts_with("//") || value.starts_with("\\\\") {
         return ScenePathValueStyle::UncAbsolute;
     }
@@ -32,12 +44,14 @@ fn workspace_relative_suffix(value: &str) -> Option<&str> {
     (!suffix.is_empty()).then_some(suffix)
 }
 
+// Candidate construction uses literal styles, including for paths containing variables.
 fn resolve_scene_path_candidate(
     raw_value: &str,
     workspace_root: Option<&Path>,
 ) -> (ScenePathValueStyle, Option<PathBuf>) {
-    let style = scene_path_value_style(raw_value);
+    let style = scene_path_literal_style(raw_value);
     let resolved_path = match style {
+        ScenePathValueStyle::Variable => unreachable!("literal classification excludes variables"),
         ScenePathValueStyle::PlainRelative => workspace_root.and_then(|workspace_root| {
             let trimmed = raw_value.trim_start_matches('/');
             (!trimmed.is_empty()).then(|| workspace_root.join(trimmed))
@@ -60,8 +74,10 @@ fn source_relative_path_candidate(
     style: ScenePathValueStyle,
     source_scene_dir: Option<&Path>,
 ) -> Option<PathBuf> {
+    // The caller passes the literal style used to construct the workspace candidate.
     let source_scene_dir = source_scene_dir?;
     match style {
+        ScenePathValueStyle::Variable => unreachable!("literal classification excludes variables"),
         ScenePathValueStyle::PlainRelative => {
             let trimmed = raw_value.trim_start_matches('/');
             (!trimmed.is_empty()).then(|| source_scene_dir.join(trimmed))
@@ -162,6 +178,8 @@ fn build_resolution_from_candidate(
         style,
         resolved_path,
         status,
+        unresolved_reason: (status == ScenePathResolutionStatus::Unresolved)
+            .then_some(ScenePathUnresolvedReason::NoBaseDirectory),
     }
 }
 
@@ -239,6 +257,56 @@ impl SceneResourceResolver {
         raw_value: &str,
         context: &ScenePathResolutionContext,
     ) -> ScenePathResolution {
+        self.resolve_for_platform(raw_value, context, Platform::host())
+    }
+
+    fn resolve_for_platform(
+        &mut self,
+        raw_value: &str,
+        context: &ScenePathResolutionContext,
+        platform: Platform,
+    ) -> ScenePathResolution {
+        let uses = scan(raw_value, platform);
+        let mut resolution = self.resolve_literal(raw_value, context);
+        if uses.is_empty() {
+            if resolution.status == ScenePathResolutionStatus::Unresolved
+                && (raw_value.trim_matches('/').is_empty()
+                    || (resolution.style == ScenePathValueStyle::DoubleSlashWorkspaceRelative
+                        && workspace_relative_suffix(raw_value).is_none()))
+            {
+                resolution.unresolved_reason = Some(ScenePathUnresolvedReason::EmptyRelativePath);
+            }
+            return resolution;
+        }
+        resolution.style = ScenePathValueStyle::Variable;
+        if resolution.status == ScenePathResolutionStatus::Exists {
+            return resolution;
+        }
+        let mut names = BTreeMap::new();
+        for variable in uses {
+            if variable.notation.expandable(platform) {
+                names
+                    .entry(platform.comparison_key(variable.name))
+                    .or_insert(variable.name.to_owned());
+            }
+        }
+        resolution.status = ScenePathResolutionStatus::Unresolved;
+        resolution.resolved_path = None;
+        resolution.unresolved_reason = Some(if names.is_empty() {
+            ScenePathUnresolvedReason::NotationNotExpandedOnThisPlatform
+        } else {
+            ScenePathUnresolvedReason::UndefinedVariables {
+                names: names.into_values().collect(),
+            }
+        });
+        resolution
+    }
+
+    fn resolve_literal(
+        &mut self,
+        raw_value: &str,
+        context: &ScenePathResolutionContext,
+    ) -> ScenePathResolution {
         let (style, workspace_path) =
             resolve_scene_path_candidate(raw_value, context.workspace_root.as_deref());
         let workspace_resolution = self.resolution_from_candidate(style, workspace_path);
@@ -308,6 +376,8 @@ impl SceneResourceResolver {
             style,
             resolved_path,
             status,
+            unresolved_reason: (status == ScenePathResolutionStatus::Unresolved)
+                .then_some(ScenePathUnresolvedReason::NoBaseDirectory),
         }
     }
 
@@ -900,5 +970,269 @@ mod tests {
             resolution.resolved_path,
             Some(workspace.join("assets/../sourceimages/body.tx"))
         );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn absent_variable_target_is_unresolved() {
+    let workspace = tempfile::tempdir().unwrap();
+    let context = ScenePathResolutionContext::from_workspace_root(Some(workspace.path()));
+    let resolution = SceneResourceResolver::new()
+        .resolve_scene_path_value("$SAMPLE_ROOT/sourceimages/Sample.tx", &context);
+    assert_eq!(resolution.status, ScenePathResolutionStatus::Unresolved);
+    assert_eq!(resolution.resolved_path, None);
+}
+
+#[cfg(test)]
+mod variable_resolution_tests {
+    use std::ops::Range;
+
+    use super::{
+        super::path_variables::Notation::{self, *},
+        *,
+    };
+
+    type Case = (
+        &'static str,
+        &'static [(&'static str, Notation, Range<usize>)],
+    );
+    const CASES: &[Case] = &[
+        (
+            "$SAMPLE_ROOT/sourceimages/Sample.tx",
+            &[("SAMPLE_ROOT", Dollar, 0..12)],
+        ),
+        (
+            "${SAMPLE_ROOT}/sourceimages/Sample.tx",
+            &[("SAMPLE_ROOT", BracedDollar, 0..14)],
+        ),
+        (
+            "%SAMPLE_ROOT%/sourceimages/Sample.tx",
+            &[("SAMPLE_ROOT", Percent, 0..13)],
+        ),
+        (
+            "%{SAMPLE_ROOT}%/sourceimages/Sample.tx",
+            &[("SAMPLE_ROOT", BracedPercent, 0..15)],
+        ),
+        (
+            "%SAMPLE_ROOT%\\sourceimages\\Sample.tx",
+            &[("SAMPLE_ROOT", Percent, 0..13)],
+        ),
+        (
+            "C:/Example/$SAMPLE_SHOT/Sample.tx",
+            &[("SAMPLE_SHOT", Dollar, 11..23)],
+        ),
+        (
+            "//sample-host/share/${SAMPLE_SHOT}/Sample.tx",
+            &[("SAMPLE_SHOT", BracedDollar, 20..34)],
+        ),
+        (
+            "//${SAMPLE_HOST}/share/Sample.tx",
+            &[("SAMPLE_HOST", BracedDollar, 2..16)],
+        ),
+        (
+            "$SAMPLE_ROOT//sourceimages/Sample.tx",
+            &[("SAMPLE_ROOT", Dollar, 0..12)],
+        ),
+        (
+            "$SAMPLE_ROOT/$SAMPLE_SHOT/Sample.tx",
+            &[
+                ("SAMPLE_ROOT", Dollar, 0..12),
+                ("SAMPLE_SHOT", Dollar, 13..25),
+            ],
+        ),
+        (
+            "${SAMPLE_ROOT}${SAMPLE_SHOT}/Sample.tx",
+            &[
+                ("SAMPLE_ROOT", BracedDollar, 0..14),
+                ("SAMPLE_SHOT", BracedDollar, 14..28),
+            ],
+        ),
+        (
+            "$SAMPLE_ROOT2/Sample.tx",
+            &[("SAMPLE_ROOT2", Dollar, 0..13)],
+        ),
+        ("$SAMPLE_ROOT.tx", &[("SAMPLE_ROOT", Dollar, 0..12)]),
+        ("$SAMPLE-ROOT/Sample.tx", &[("SAMPLE", Dollar, 0..7)]),
+        (
+            "${SAMPLE-ROOT}/Sample.tx",
+            &[("SAMPLE-ROOT", BracedDollar, 0..14)],
+        ),
+        (
+            "%SampleFiles(x86)%/Sample.tx",
+            &[("SampleFiles(x86)", Percent, 0..18)],
+        ),
+        (
+            "${SampleFiles(x86)}/Sample.tx",
+            &[("SampleFiles(x86)", BracedDollar, 0..19)],
+        ),
+        ("${A${B}}/x", &[("B", BracedDollar, 3..7)]),
+        (
+            "${A${B}}/$C",
+            &[("B", BracedDollar, 3..7), ("C", Dollar, 9..11)],
+        ),
+        ("%a/b%_C%/x", &[("_C", Percent, 4..8)]),
+        ("Sample$5.tx", &[]),
+        ("Sample$.tx", &[]),
+        ("//sample-host/C$/Example/Sample.tx", &[]),
+        ("${SAMPLE_ROOT/Sample.tx", &[]),
+        ("${}/Sample.tx", &[]),
+        ("${5SAMPLE}/Sample.tx", &[]),
+        ("%%/Sample.tx", &[]),
+        ("Sample_50%_off.tx", &[]),
+        ("Sample.%04d.exr", &[]),
+        ("Sample.%d.exr", &[]),
+        ("Sample.%04d_%02d.exr", &[]),
+        ("Sample_50%_off_20%.tx", &[("_off_20", Percent, 9..18)]),
+        ("Sample.<UDIM>.tx", &[]),
+        ("~/Example/Sample.tx", &[]),
+        ("~", &[]),
+        ("~sample/Example/Sample.tx", &[]),
+        ("Example/~/Sample.tx", &[]),
+        ("Sample~1.tx", &[]),
+    ];
+
+    #[test]
+    fn variable_grammar_and_resolution_preserve_literal_candidates() {
+        let workspace = tempfile::tempdir().unwrap();
+        let context = ScenePathResolutionContext::from_workspace_root(Some(workspace.path()));
+        for platform in [Platform::Windows, Platform::Unix] {
+            let mut resolver = SceneResourceResolver::new();
+            for &(value, expected) in CASES
+                .iter()
+                .chain([("sourceimages/Sample.tx", &[][..])].iter())
+            {
+                let home = [("HOME", Home, 0..1)];
+                let expected = if value.starts_with("~/") && platform == Platform::Unix {
+                    &home
+                } else {
+                    expected
+                };
+                let uses = scan(value, platform);
+                assert_eq!(uses.len(), expected.len(), "{platform:?} {value}");
+                for (actual, (name, notation, range)) in uses.iter().zip(expected) {
+                    assert_eq!(
+                        (actual.name, actual.notation, &actual.range),
+                        (*name, *notation, range),
+                        "{value}"
+                    );
+                    assert_eq!(
+                        actual.notation.expandable(platform),
+                        platform == Platform::Windows
+                            || !matches!(notation, Percent | BracedPercent)
+                    );
+                }
+                let (literal, candidate) =
+                    resolve_scene_path_candidate(value, Some(workspace.path()));
+                if value.starts_with("//") {
+                    assert_eq!(literal, ScenePathValueStyle::UncAbsolute);
+                    assert_eq!(candidate, Some(PathBuf::from(value)));
+                    resolver
+                        .file_exists
+                        .insert(lexical_probe_key(Path::new(value)), false);
+                }
+                let resolution = resolver.resolve_for_platform(value, &context, platform);
+                if platform == Platform::host() {
+                    assert_eq!(resolution.style, scene_path_value_style(value), "{value}");
+                }
+                if expected.is_empty() {
+                    let (style, path) = if value.starts_with("//") {
+                        (ScenePathValueStyle::UncAbsolute, PathBuf::from(value))
+                    } else {
+                        (
+                            ScenePathValueStyle::PlainRelative,
+                            workspace.path().join(value),
+                        )
+                    };
+                    assert_eq!(resolution.style, style, "{value}");
+                    assert_eq!(resolution.resolved_path, Some(path), "{value}");
+                    assert_eq!(resolution.status, ScenePathResolutionStatus::Missing);
+                } else {
+                    assert_eq!(resolution.style, ScenePathValueStyle::Variable);
+                    assert_eq!(resolution.status, ScenePathResolutionStatus::Unresolved);
+                    assert_eq!(resolution.resolved_path, None);
+                }
+                assert_eq!(
+                    resolution.status == ScenePathResolutionStatus::Unresolved,
+                    resolution.unresolved_reason.is_some()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unresolved_reasons_follow_notation_and_platform_name_comparison() {
+        let workspace = tempfile::tempdir().unwrap();
+        let context = ScenePathResolutionContext::from_workspace_root(Some(workspace.path()));
+        for platform in [Platform::Windows, Platform::Unix] {
+            let mut resolver = SceneResourceResolver::new();
+            let windows = platform == Platform::Windows;
+            assert_eq!(
+                platform.comparison_key("sample_root") == platform.comparison_key("SAMPLE_ROOT"),
+                windows
+            );
+            let undefined = |names: &[&str]| ScenePathUnresolvedReason::UndefinedVariables {
+                names: names.iter().map(|s| s.to_string()).collect(),
+            };
+            for (value, reason) in [
+                (
+                    "$SAMPLE_ROOT/sourceimages/Sample.tx",
+                    undefined(&["SAMPLE_ROOT"]),
+                ),
+                (
+                    "C:/Example/$SAMPLE_SHOT/Sample.tx",
+                    undefined(&["SAMPLE_SHOT"]),
+                ),
+                (
+                    "$sample_root/$SAMPLE_ROOT/Sample.tx",
+                    if windows {
+                        undefined(&["sample_root"])
+                    } else {
+                        undefined(&["SAMPLE_ROOT", "sample_root"])
+                    },
+                ),
+                (
+                    "sourceimages/Sample_50%_off_20%.tx",
+                    if windows {
+                        undefined(&["_off_20"])
+                    } else {
+                        ScenePathUnresolvedReason::NotationNotExpandedOnThisPlatform
+                    },
+                ),
+                ("Example//", ScenePathUnresolvedReason::EmptyRelativePath),
+                ("", ScenePathUnresolvedReason::EmptyRelativePath),
+            ] {
+                let resolution = resolver.resolve_for_platform(value, &context, platform);
+                assert_eq!(resolution.unresolved_reason, Some(reason), "{value}");
+                assert_eq!(resolution.status, ScenePathResolutionStatus::Unresolved);
+                assert_eq!(resolution.resolved_path, None);
+            }
+        }
+        let resolution = SceneResourceResolver::new()
+            .resolve_scene_path_value("sourceimages/Sample.tx", &ScenePathResolutionContext::new());
+        assert_eq!(
+            resolution.unresolved_reason,
+            Some(ScenePathUnresolvedReason::NoBaseDirectory)
+        );
+        assert_eq!(resolution.status, ScenePathResolutionStatus::Unresolved);
+    }
+
+    #[test]
+    fn existing_literal_variable_paths_keep_the_file_and_variable_style() {
+        let workspace = tempfile::tempdir().unwrap();
+        let context = ScenePathResolutionContext::from_workspace_root(Some(workspace.path()));
+        for value in [
+            "$SAMPLE_ROOT/Example.ma",
+            "sourceimages/Sample_50%_off_20%.tx",
+        ] {
+            let file = workspace.path().join(value);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, "").unwrap();
+            let resolution = SceneResourceResolver::new().resolve_scene_path_value(value, &context);
+            assert_eq!(resolution.style, ScenePathValueStyle::Variable);
+            assert_eq!(resolution.resolved_path, Some(file));
+            assert_eq!(resolution.status, ScenePathResolutionStatus::Exists);
+            assert_eq!(resolution.unresolved_reason, None);
+        }
     }
 }

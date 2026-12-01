@@ -854,6 +854,7 @@ enum PathTypeFilter {
 enum PathFormFilter {
     Rel,
     Abs,
+    Var,
 }
 
 struct SceneRow {
@@ -1991,6 +1992,7 @@ fn path_form_filter_label(i18n: &I18n, filter: PathFormFilter) -> String {
     match filter {
         PathFormFilter::Rel => i18n.text("path_form.rel"),
         PathFormFilter::Abs => i18n.text("path_form.abs"),
+        PathFormFilter::Var => i18n.text("path_form.var"),
     }
 }
 
