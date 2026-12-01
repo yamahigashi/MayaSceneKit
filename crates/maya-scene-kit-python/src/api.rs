@@ -16,7 +16,7 @@ use maya_scene_kit_edit::scene::{
     replace_scene_paths_with_options,
 };
 use maya_scene_kit_observe::scene::{
-    LoadOptions, Loader, SceneToolError, collect_scene_paths_with_options,
+    LoadOptions, Loader, ScenePathVariables, SceneToolError, collect_scene_paths_with_options,
     collect_script_node_entries_with_options,
     inspect::{MbInspectOptions, inspect_mb, inspect_mb_with_max_parse_bytes},
     paths::PathKind,
@@ -127,7 +127,10 @@ pub(crate) fn audit_json(
     allowlist_paths: &[String],
     recursive: bool,
     max_bytes: Option<usize>,
+    path_variables: Vec<(String, String)>,
 ) -> Result<Value, SceneToolError> {
+    let path_variables = ScenePathVariables::new(path_variables)
+        .map_err(|error| SceneToolError::Config(format!("path_variables: {error}")))?;
     let load_options = load_options(node_info_paths, max_bytes)?;
     let plan = build_script_audit_plan(rules.to_vec(), max_preview)?
         .with_allowlist(load_allowlists(allowlist_paths)?);
@@ -141,7 +144,10 @@ pub(crate) fn audit_json(
         &plan,
         &load_options,
         AuditOptions::strict_default(),
-        graph_options,
+        ReferenceGraphOptions {
+            path_variables,
+            ..graph_options
+        },
         include_digests,
     );
     Ok(json_map::audit_graph_report(&report))
@@ -315,7 +321,7 @@ fn parse_operation_mode(mode: &str) -> Result<OperationMode, SceneToolError> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::path::PathBuf;
 
     use super::{
@@ -368,6 +374,46 @@ mod tests {
         assert!(value["entries"].is_array());
     }
 
+    pub(crate) fn sample_reference() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let header = "//Maya ASCII 2026 scene\nrequires maya \"2026\";\n";
+        std::fs::write(dir.path().join("Sample.ma"), header).unwrap();
+        std::fs::write(dir.path().join("Example.ma"), format!("{header}file -r -rfn \"SampleRN\" \"$SAMPLE_ROOT/Sample.ma\";\ncreateNode reference -n \"SampleRN\";\nsetAttr \".fn\" -type \"string\" \"$SAMPLE_ROOT/Sample.ma\";\n")).unwrap();
+        dir
+    }
+
+    #[test]
+    fn audit_json_resolves_registered_path_variables() {
+        let dir = sample_reference();
+        let root = dir.path().join("Example.ma");
+        let run = |recursive, pairs| {
+            audit_json(
+                root.to_str().unwrap(),
+                &[],
+                96,
+                true,
+                &[],
+                &[],
+                recursive,
+                None,
+                pairs,
+            )
+        };
+        let empty = run(true, vec![]).unwrap();
+        assert_eq!(empty["traversal_issues"][0]["kind"], "unresolved_reference");
+        let pairs = vec![("SAMPLE_ROOT".to_owned(), dir.path().display().to_string())];
+        let report = run(true, pairs.clone()).unwrap();
+        assert_eq!(report["edges"][0]["resolution_status"], "Exists");
+        let report = run(false, pairs).unwrap();
+        assert_eq!(report["edges"][0]["resolution_status"], "Exists");
+        assert_eq!(report["scene_count"], 1);
+        assert!(report["edges"][0]["target_report_index"].is_null());
+        assert!(matches!(
+            run(true, vec![("5SAMPLE".to_owned(), "x".to_owned())]),
+            Err(super::SceneToolError::Config(_))
+        ));
+    }
+
     #[test]
     fn audit_json_reports_disposition() {
         let source = repo_root().join("tests/02/sphere.mb");
@@ -380,6 +426,7 @@ mod tests {
             &[],
             true,
             None,
+            vec![],
         )
         .expect("audit");
 
@@ -420,6 +467,7 @@ mod tests {
             &[],
             false,
             None,
+            vec![],
         )
         .expect("audit");
 
@@ -457,7 +505,8 @@ mod tests {
         .expect("allowlist");
         let scene_path = scene.display().to_string();
 
-        let plain = audit_json(&scene_path, &[], 96, true, &[], &[], false, None).expect("audit");
+        let plain =
+            audit_json(&scene_path, &[], 96, true, &[], &[], false, None, vec![]).expect("audit");
         assert_eq!(plain["allowed_finding_count"], 0);
         assert!(plain["findings"][0]["allowed_by"].is_null());
         assert_eq!(plain["disposition"], "deny_malicious");
@@ -471,6 +520,7 @@ mod tests {
             &[allowlist.display().to_string()],
             false,
             None,
+            vec![],
         )
         .expect("audit");
         assert_eq!(allowed["allowed_finding_count"], 1);
@@ -483,8 +533,18 @@ mod tests {
         assert_eq!(allowed["disposition"], "review");
 
         let missing = dir.path().join("missing.json").display().to_string();
-        let error = audit_json(&scene_path, &[], 96, true, &[], &[missing], false, None)
-            .expect_err("missing allowlist");
+        let error = audit_json(
+            &scene_path,
+            &[],
+            96,
+            true,
+            &[],
+            &[missing],
+            false,
+            None,
+            vec![],
+        )
+        .expect_err("missing allowlist");
         assert!(matches!(error, SceneToolError::Config(message) if message.contains("allowlist")));
     }
 
@@ -500,6 +560,7 @@ mod tests {
             &[],
             true,
             Some(1),
+            vec![],
         )
         .expect("budget blocked audit");
 

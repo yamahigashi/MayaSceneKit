@@ -3,7 +3,12 @@ mod json;
 mod schema;
 
 use maya_scene_kit_observe::scene::SceneToolError;
-use pyo3::{create_exception, exceptions::PyException, prelude::*, types::PyModule};
+use pyo3::{
+    create_exception,
+    exceptions::PyException,
+    prelude::*,
+    types::{PyDict, PyModule},
+};
 use serde_json::Value;
 
 create_exception!(maya_scene_kit_native, MayaSceneKitError, PyException);
@@ -54,7 +59,9 @@ fn collect_paths(
     node_info_paths = Vec::<String>::new(),
     max_bytes = None,
     recursive = true,
-    allowlist_paths = Vec::<String>::new()
+    allowlist_paths = Vec::<String>::new(),
+    *,
+    path_variables = None
 ))]
 fn audit(
     py: Python<'_>,
@@ -66,6 +73,7 @@ fn audit(
     max_bytes: Option<usize>,
     recursive: bool,
     allowlist_paths: Vec<String>,
+    path_variables: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<PyObject> {
     value_to_py(
         py,
@@ -78,9 +86,33 @@ fn audit(
             &allowlist_paths,
             recursive,
             max_bytes,
+            path_variable_pairs(path_variables).map_err(scene_tool_error_to_pyerr)?,
         )
         .map_err(scene_tool_error_to_pyerr)?,
     )
+}
+
+fn path_variable_pairs(
+    argument: Option<&Bound<'_, PyAny>>,
+) -> Result<Vec<(String, String)>, SceneToolError> {
+    let Some(argument) = argument else {
+        return Ok(Vec::new());
+    };
+    let variables = argument
+        .downcast::<PyDict>()
+        .map_err(|_| SceneToolError::Config("path_variables must be a dictionary".to_owned()))?;
+    variables
+        .iter()
+        .map(|(key, value)| {
+            let name = key.extract::<String>().map_err(|_| {
+                SceneToolError::Config("path_variables keys must be strings".to_owned())
+            })?;
+            let value = value.extract::<String>().map_err(|_| {
+                SceneToolError::Config(format!("path_variables value for {name} must be a string"))
+            })?;
+            Ok((name, value))
+        })
+        .collect()
 }
 
 #[pyfunction(signature = (source, language))]
@@ -231,6 +263,67 @@ mod tests {
     };
 
     use super::{MayaSceneKitError, maya_scene_kit_native};
+
+    #[test]
+    fn audit_binding_accepts_registered_path_variables() {
+        let dir = crate::api::tests::sample_reference();
+        let path = dir.path().join("Example.ma");
+        pyo3::prepare_freethreaded_python();
+        Python::with_gil(|py| {
+            let module = PyModule::new(py, "maya_scene_kit_native").unwrap();
+            maya_scene_kit_native(&module).unwrap();
+            let audit = module.getattr("audit").unwrap();
+            let args = (path.to_str().unwrap(),);
+            let empty = audit.call1(args).unwrap();
+            assert_eq!(
+                empty
+                    .get_item("traversal_issues")
+                    .unwrap()
+                    .get_item(0)
+                    .unwrap()
+                    .get_item("kind")
+                    .unwrap()
+                    .extract::<String>()
+                    .unwrap(),
+                "unresolved_reference"
+            );
+            let kwargs = PyDict::new(py);
+            let variables = PyDict::new(py);
+            kwargs.set_item("path_variables", &variables).unwrap();
+            variables
+                .set_item("SAMPLE_ROOT", dir.path().to_str().unwrap())
+                .unwrap();
+            let report = audit.call(args, Some(&kwargs)).unwrap();
+            assert_eq!(
+                report
+                    .get_item("edges")
+                    .unwrap()
+                    .get_item(0)
+                    .unwrap()
+                    .get_item("resolution_status")
+                    .unwrap()
+                    .extract::<String>()
+                    .unwrap(),
+                "Exists"
+            );
+            variables.clear();
+            variables.set_item("5SAMPLE", "x").unwrap();
+            assert!(
+                audit
+                    .call(args, Some(&kwargs))
+                    .unwrap_err()
+                    .is_instance_of::<MayaSceneKitError>(py)
+            );
+            variables.clear();
+            variables.set_item("SAMPLE_ROOT", 5).unwrap();
+            assert!(
+                audit
+                    .call(args, Some(&kwargs))
+                    .unwrap_err()
+                    .is_instance_of::<MayaSceneKitError>(py)
+            );
+        });
+    }
 
     #[test]
     fn source_audit_binding_returns_reports_and_configuration_errors() {
