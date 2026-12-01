@@ -1,4 +1,4 @@
-use maya_scene_kit_observe::scene::scripts::ScriptNodeEntry;
+use maya_scene_kit_observe::scene::{scene_path_value_style, scripts::ScriptNodeEntry};
 
 use super::{path_edit::normalize_path_edit_targets, *};
 
@@ -765,7 +765,7 @@ pub(super) fn build_path_table_model_with_order_snapshot(
                 let value_style = resolution
                     .as_ref()
                     .map(|resolution| resolution.style)
-                    .unwrap_or_else(|| infer_scene_path_value_style(&value));
+                    .unwrap_or_else(|| scene_path_value_style(&value));
                 let path_form = path_form_for_style(value_style);
                 let resolution_badge =
                     resolution
@@ -869,8 +869,7 @@ pub(super) fn build_path_table_model_with_order_snapshot(
                 if !path_type_filter.contains(&path_kind) {
                     continue;
                 }
-                let path_form =
-                    path_form_for_style(infer_scene_path_value_style(&item.after_value));
+                let path_form = path_form_for_style(scene_path_value_style(&item.after_value));
                 if !path_form_filter.contains(&path_form) {
                     continue;
                 }
@@ -1111,22 +1110,6 @@ pub(super) fn path_type_for_node_type(node_type: &str) -> PathTypeFilter {
     } else {
         PathTypeFilter::File
     }
-}
-
-pub(super) fn infer_scene_path_value_style(value: &str) -> ScenePathValueStyle {
-    if value.starts_with("//") || value.starts_with("\\\\") {
-        return ScenePathValueStyle::UncAbsolute;
-    }
-    if value.contains("//") {
-        return ScenePathValueStyle::DoubleSlashWorkspaceRelative;
-    }
-    if value.starts_with("\\") {
-        return ScenePathValueStyle::UncAbsolute;
-    }
-    if value.contains(':') || value.starts_with('/') {
-        return ScenePathValueStyle::Absolute;
-    }
-    ScenePathValueStyle::PlainRelative
 }
 
 pub(super) fn path_form_for_style(style: ScenePathValueStyle) -> PathFormFilter {

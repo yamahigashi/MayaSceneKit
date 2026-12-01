@@ -13,7 +13,7 @@ fn has_windows_drive_prefix(value: &str) -> bool {
         && matches!(bytes[2], b'/' | b'\\')
 }
 
-fn classify_scene_path_value_style(value: &str) -> ScenePathValueStyle {
+pub fn scene_path_value_style(value: &str) -> ScenePathValueStyle {
     if value.starts_with("//") || value.starts_with("\\\\") {
         return ScenePathValueStyle::UncAbsolute;
     }
@@ -36,7 +36,7 @@ fn resolve_scene_path_candidate(
     raw_value: &str,
     workspace_root: Option<&Path>,
 ) -> (ScenePathValueStyle, Option<PathBuf>) {
-    let style = classify_scene_path_value_style(raw_value);
+    let style = scene_path_value_style(raw_value);
     let resolved_path = match style {
         ScenePathValueStyle::PlainRelative => workspace_root.and_then(|workspace_root| {
             let trimmed = raw_value.trim_start_matches('/');
@@ -460,6 +460,32 @@ mod tests {
         resolve_scene_path_candidates_with_probe,
     };
     use crate::scene::paths::{ScenePathResolutionStatus, ScenePathValueStyle};
+
+    #[test]
+    fn public_classifier_preserves_scene_path_styles() {
+        use ScenePathValueStyle::{
+            Absolute, DoubleSlashWorkspaceRelative, PlainRelative, UncAbsolute,
+        };
+
+        for (value, expected) in [
+            ("sourceimages/Sample.tx", PlainRelative),
+            ("C:/Example/Sample.tx", Absolute),
+            ("//sample-host/share/Sample.tx", UncAbsolute),
+            (
+                "C:/Example//sourceimages/Sample.tx",
+                DoubleSlashWorkspaceRelative,
+            ),
+            ("C:foo", PlainRelative),
+            (r"\Sample.tx", PlainRelative),
+            ("Sample:v2.tx", PlainRelative),
+        ] {
+            assert_eq!(
+                crate::scene::scene_path_value_style(value),
+                expected,
+                "{value}"
+            );
+        }
+    }
 
     #[test]
     fn lexical_relative_part_preserves_spelling() {

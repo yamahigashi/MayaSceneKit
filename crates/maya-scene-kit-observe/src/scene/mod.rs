@@ -83,7 +83,7 @@ pub use self::{
     public::{AsciiDecodePolicy, OperationMode, SceneFormat, ValidationState},
     query::resolve::{
         SceneFileIdentity, ScenePathResolutionContext, SceneResourceResolver,
-        find_scene_workspace_root, path_relative_to_root,
+        find_scene_workspace_root, path_relative_to_root, scene_path_value_style,
     },
     source::{
         ExecutionObservationBundle, LoadOptions, Loader, ObservationBundle, ReadStability,

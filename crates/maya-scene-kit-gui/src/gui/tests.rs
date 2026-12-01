@@ -9081,6 +9081,47 @@ fn build_path_table_model_keeps_single_dedup_row_labels() {
 }
 
 #[test]
+fn unresolved_drive_relative_row_has_plain_relative_style() {
+    let dir = tempdir().expect("tmpdir");
+    let scene = dir.path().join("Example.ma");
+    fs::write(
+        &scene,
+        concat!(
+            "//Maya ASCII 2026 scene\n",
+            "createNode file -n \"Sample\";\n",
+            "    setAttr \".ftn\" -type \"string\" \"C:foo\";\n",
+        ),
+    )
+    .expect("write scene");
+
+    let mut row = test_row(1, &scene);
+    row.selected = true;
+    row.paths_report = Some(collect_scene_paths(&scene, PathKind::All).expect("paths"));
+
+    let state = test_state(dir.path(), "");
+    let table = build_path_table_model(
+        &[row],
+        &[0],
+        &state,
+        None,
+        &BTreeSet::new(),
+        false,
+        "",
+        &default_path_type_filter(),
+        &default_path_form_filter(),
+        &default_path_resolution_filter(),
+        default_path_sort(),
+    );
+
+    assert_eq!(table.rows.len(), 1);
+    assert_eq!(table.rows[0].resolution_badge, None);
+    assert_eq!(
+        table.rows[0].value_style,
+        Some(ScenePathValueStyle::PlainRelative)
+    );
+}
+
+#[test]
 fn build_path_table_model_sets_resolution_badges() {
     let dir = tempdir().expect("tmpdir");
     let workspace = dir.path().join("workspace");

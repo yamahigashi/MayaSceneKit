@@ -5,6 +5,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use maya_scene_kit_observe::scene::scene_path_value_style;
+
 use super::{
     super::*,
     helpers::{
@@ -454,5 +456,5 @@ fn path_value_style_for_entry(
             row.path_resolution_fallback(entry_index, current_value)
                 .map(|resolution| resolution.style)
         })
-        .unwrap_or_else(|| infer_scene_path_value_style(current_value))
+        .unwrap_or_else(|| scene_path_value_style(current_value))
 }
