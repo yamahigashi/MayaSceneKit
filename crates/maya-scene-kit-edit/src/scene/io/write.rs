@@ -20,6 +20,18 @@ pub fn write_output_bytes_atomic(
     path: &Path,
     bytes: &[u8],
 ) -> Result<WriteOutcome, SceneToolError> {
+    let resolved;
+    let path = match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            resolved = fs::canonicalize(path).map_err(|err| {
+                SceneToolError::AtomicWrite(format!("broken symlink {}: {err}", path.display()))
+            })?;
+            resolved.as_path()
+        }
+        Ok(_) => path,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => path,
+        Err(err) => return Err(SceneToolError::Io(err)),
+    };
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -169,5 +181,79 @@ mod tests {
         let outcome = result.expect("write bare output name");
         assert!(outcome.dir_sync_error.is_none());
         assert_eq!(fs::read("Example.ma").unwrap(), b"Example");
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    #[cfg_attr(windows, ignore = "requires symlink creation privilege")]
+    fn writes_through_relative_symlink() {
+        #[cfg(unix)]
+        use std::os::unix::fs::symlink;
+        #[cfg(windows)]
+        use std::os::windows::fs::symlink_file as symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let links = root.path().join("Example");
+        let targets = root.path().join("Sample");
+        fs::create_dir(&links).unwrap();
+        fs::create_dir(&targets).unwrap();
+        let target = targets.join("Example.ma");
+        let link = links.join("TestScene.ma");
+        fs::write(&target, b"Example").unwrap();
+        symlink(Path::new("..").join("Sample").join("Example.ma"), &link).unwrap();
+        let before = fs::read_link(&link).unwrap();
+
+        write_output_bytes_atomic(&link, b"Sample").unwrap();
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read_link(&link).unwrap(), before);
+        assert_eq!(fs::read(target).unwrap(), b"Sample");
+        for directory in [links, targets] {
+            assert_eq!(fs::read_dir(directory).unwrap().count(), 1);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn writes_through_symlink_chain() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("Example.ma");
+        let middle = root.path().join("Sample.ma");
+        let link = root.path().join("TestScene.ma");
+        fs::write(&target, b"Example").unwrap();
+        symlink("Example.ma", &middle).unwrap();
+        symlink("Sample.ma", &link).unwrap();
+
+        write_output_bytes_atomic(&link, b"Sample").unwrap();
+        assert_eq!(fs::read(target).unwrap(), b"Sample");
+        assert_eq!(fs::read_link(middle).unwrap(), Path::new("Example.ma"));
+        assert_eq!(fs::read_link(link).unwrap(), Path::new("Sample.ma"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_dangling_symlink() {
+        let root = tempfile::tempdir().unwrap();
+        let link = root.path().join("Sample.ma");
+        let target = root.path().join("Example.ma");
+        std::os::unix::fs::symlink("Example.ma", &link).unwrap();
+        let cause = fs::canonicalize(&link).unwrap_err().to_string();
+
+        let Err(SceneToolError::AtomicWrite(message)) = write_output_bytes_atomic(&link, b"Sample")
+        else {
+            panic!("expected atomic write error");
+        };
+        assert!(message.contains("broken symlink"));
+        assert!(message.contains(link.to_str().unwrap()));
+        assert!(message.contains(&cause));
+        assert_eq!(fs::read_link(link).unwrap(), Path::new("Example.ma"));
+        assert!(!target.try_exists().unwrap());
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
     }
 }
