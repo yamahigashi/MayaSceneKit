@@ -16521,3 +16521,177 @@ fn workspace_relative_conversion_preserves_variable_rows_and_dirty_state(cx: &mu
         assert!(rows[1].dirty());
     });
 }
+
+#[test]
+fn empty_path_report_has_zero_missing_before_refresh() {
+    let dir = tempdir().expect("temporary directory");
+    let scene = dir.path().join("Example.ma");
+    fs::write(&scene, "//Maya ASCII 2026 scene\n").expect("write scene");
+    let mut row = test_row(1, &scene);
+    row.paths_report = Some(collect_scene_paths(&scene, PathKind::All).expect("paths"));
+    row.invalidate_path_resolution_state();
+    assert_eq!(row.missing_path_count(), Some(0));
+}
+
+fn example_path_row(scene: &Path, values: &[&Path]) -> SceneRow {
+    let mut contents = String::from("//Maya ASCII 2026 scene\n");
+    for (index, value) in values.iter().enumerate() {
+        let value = value.to_str().expect("synthetic path").replace('\\', "/");
+        contents.push_str(&format!(
+            "createNode file -n \"Example{index}\";\n    setAttr \".ftn\" -type \"string\" \"{value}\";\n"
+        ));
+    }
+    fs::write(scene, contents).expect("write scene");
+    let mut row = test_row(1, scene);
+    row.paths_report = Some(collect_scene_paths(scene, PathKind::All).expect("paths"));
+    row.selected = true;
+    row
+}
+
+fn assert_cached_workspace_paths(row: &mut SceneRow, expected: &[Option<&Path>]) {
+    let output = super::path::background::resolve_path_resolution_refresh_input(
+        row.path_resolution_input().expect("path report"),
+        &mut super::SceneResourceResolver::new(),
+    );
+    row.refresh_path_resolution_cache();
+    assert_eq!(output.path_resolution_cache, row.path_resolution_cache);
+    assert_eq!(
+        row.path_resolution_cache
+            .values()
+            .map(|entry| entry.workspace_relative.as_deref())
+            .collect::<Vec<_>>(),
+        expected
+    );
+}
+
+#[test]
+fn cached_workspace_paths_respect_workspace_boundary() {
+    let dir = tempdir().expect("temporary directory");
+    let root = dir.path().join("Example");
+    fs::create_dir(&root).expect("create workspace");
+    fs::write(root.join("workspace.mel"), "").expect("workspace marker");
+    let inside = root.join("Sample.tx");
+    let outside = dir.path().join("Example.tx");
+    let mut row = example_path_row(&root.join("Example.ma"), &[&inside, &outside]);
+    assert_cached_workspace_paths(&mut row, &[Some(Path::new("Sample.tx")), None]);
+    let mut row = example_path_row(&dir.path().join("Sample.ma"), &[&inside]);
+    assert_cached_workspace_paths(&mut row, &[None]);
+}
+
+#[cfg(unix)]
+#[test]
+fn cached_workspace_paths_accept_symlinked_root_spelling() {
+    let dir = tempdir().expect("temporary directory");
+    let root = dir.path().join("Example");
+    fs::create_dir(&root).expect("create workspace");
+    fs::write(root.join("workspace.mel"), "").expect("workspace marker");
+    let alias = dir.path().join("Sample");
+    std::os::unix::fs::symlink(&root, &alias).expect("link workspace");
+    let mut row = example_path_row(&root.join("Example.ma"), &[&alias.join("Sample.tx")]);
+    assert_cached_workspace_paths(&mut row, &[Some(Path::new("Sample.tx"))]);
+}
+
+#[gpui::test]
+fn path_checking_tracks_background_answers_and_override_changes(cx: &mut TestAppContext) {
+    use super::PathEntryState;
+    let (shell, visual_cx) = open_test_shell(cx);
+    let dir = tempdir().expect("temporary directory");
+    let scene = dir.path().join("Example.ma");
+    let row = example_path_row(&scene, &[Path::new("Sample.tx"), Path::new("Example.tx")]);
+    let table = |row: &SceneRow| {
+        build_path_table_model(
+            std::slice::from_ref(row),
+            &[0],
+            &test_state(dir.path(), ""),
+            None,
+            &BTreeSet::new(),
+            false,
+            "",
+            &default_path_type_filter(),
+            &default_path_form_filter(),
+            &default_path_resolution_filter(),
+            default_path_sort(),
+        )
+    };
+    shell.update_in(visual_cx, |shell, window, cx| {
+        shell.rows = vec![row];
+        shell.state.active_tab = ResultTab::Paths;
+        shell.schedule_selected_path_resolution_refresh(window, cx);
+        let row = &shell.rows[0];
+        assert!(matches!(row.path_entry_state(0), PathEntryState::Pending));
+        let model = table(row);
+        assert_eq!(model.rows.len(), 2);
+        assert!(model.rows.iter().all(|entry| entry.checking()));
+    });
+    visual_cx.run_until_parked();
+    visual_cx
+        .executor()
+        .advance_clock(Duration::from_millis(50));
+    visual_cx.run_until_parked();
+    shell.update_in(visual_cx, |shell, _, _| {
+        let row = &mut shell.rows[0];
+        assert!(matches!(row.path_entry_state(0), PathEntryState::Known(_)));
+        let model = table(row);
+        assert_eq!(model.rows.len(), 2);
+        assert!(model.rows.iter().all(|entry| !entry.checking()
+            && entry.resolution_badge == Some(PathResolutionBadge::Missing)));
+        row.staged = Staged::Replace {
+            source: None,
+            overrides: BTreeMap::from([(0, "TestAsset.tx".to_owned())]),
+            preview: None,
+            artifact: None,
+        };
+        assert!(matches!(row.path_entry_state(0), PathEntryState::Pending));
+        assert!(matches!(row.path_entry_state(1), PathEntryState::Known(_)));
+        row.refresh_missing_path_count_cache();
+        assert_eq!(row.missing_path_count(), None);
+    });
+}
+
+#[test]
+fn preview_only_path_row_never_shows_checking() {
+    let dir = tempdir().expect("temporary directory");
+    let scene = dir.path().join("Example.ma");
+    fs::write(&scene, "").expect("write scene");
+    let mut row = test_row(1, &scene);
+    row.selected = true;
+    row.staged = Staged::Replace {
+        source: None,
+        overrides: BTreeMap::new(),
+        artifact: None,
+        preview: Some(PathReplacePreview {
+            input_path: scene,
+            scene_format: SceneFormat::Ma,
+            operation_mode: OperationMode::BestEffort,
+            validation_state: ValidationState::Validated,
+            matched_count: 1,
+            applied_count: 1,
+            items: vec![PathReplacePreviewItem {
+                skipped: Default::default(),
+                entry_index: 0,
+                node_type: "file".into(),
+                node_name: "Example".into(),
+                attr: "ftn".into(),
+                before_value: "Example.tx".into(),
+                after_value: "Sample.tx".into(),
+                replacement_count: 1,
+            }],
+        }),
+    };
+    let model = build_path_table_model(
+        &[row],
+        &[0],
+        &test_state(dir.path(), ""),
+        None,
+        &BTreeSet::new(),
+        false,
+        "",
+        &default_path_type_filter(),
+        &default_path_form_filter(),
+        &default_path_resolution_filter(),
+        default_path_sort(),
+    );
+    assert_eq!(model.rows.len(), 1);
+    assert!(model.rows[0].preview_only);
+    assert!(!model.rows[0].checking());
+}

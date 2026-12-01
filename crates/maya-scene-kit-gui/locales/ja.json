@@ -170,6 +170,7 @@
   "label.before": "置換前",
   "label.folder": "フォルダ",
   "label.evidence": "Evidence",
+  "label.path_checking": "確認中",
   "label.path_exists": "存在",
   "label.path_missing": "紛失",
   "label.path_unresolved": "未解決",

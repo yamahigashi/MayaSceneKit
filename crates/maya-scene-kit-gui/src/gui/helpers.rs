@@ -761,7 +761,10 @@ pub(super) fn build_path_table_model_with_order_snapshot(
                     .unwrap_or_else(|| entry.value.clone());
                 let is_dirty = row.staged.overrides().contains_key(&entry_index)
                     || path_owner_delete_dirty_for_entry(row, entry_index);
-                let resolution = row.path_resolution(entry_index, &value).cloned();
+                let resolution = match row.path_entry_state(entry_index) {
+                    PathEntryState::Known(entry) => Some(&entry.resolution),
+                    PathEntryState::Pending => None,
+                };
                 let value_style = scene_path_value_style(&value);
                 let path_form = path_form_for_style(value_style);
                 let resolution_badge =

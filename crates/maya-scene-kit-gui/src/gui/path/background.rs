@@ -23,7 +23,6 @@ pub(in crate::gui) struct PathResolutionRefreshOutput {
     pub(in crate::gui) revision: u64,
     pub(in crate::gui) scene_workspace_root: Option<PathBuf>,
     pub(in crate::gui) path_resolution_cache: BTreeMap<usize, PathResolutionCacheEntry>,
-    pub(in crate::gui) missing_path_count_cache: Option<usize>,
 }
 
 pub(in crate::gui) fn resolve_path_resolution_refresh_input(
@@ -33,43 +32,52 @@ pub(in crate::gui) fn resolve_path_resolution_refresh_input(
     let scene_workspace_root = input
         .scene_workspace_root
         .or_else(|| resolver.find_scene_workspace_root(&input.scene_path));
-    let context =
-        ScenePathResolutionContext::for_scene(&input.scene_path, scene_workspace_root.as_ref());
-    let resolutions = resolver.resolve_scene_path_values(
-        input
-            .effective_values
-            .iter()
-            .map(|(_, effective_value)| effective_value.as_str()),
-        &context,
+    let path_resolution_cache = resolve_path_cache_entries(
+        &input.scene_path,
+        scene_workspace_root.as_deref(),
+        input.effective_values,
+        resolver,
     );
-    let path_resolution_cache = input
-        .effective_values
-        .into_iter()
-        .zip(resolutions)
-        .map(|((entry_index, effective_value), resolution)| {
-            (
-                entry_index,
-                PathResolutionCacheEntry {
-                    effective_value,
-                    resolution,
-                },
-            )
-        })
-        .collect::<BTreeMap<_, _>>();
-    let missing_path_count_cache = Some(
-        path_resolution_cache
-            .values()
-            .filter(|entry| matches!(entry.resolution.status, ScenePathResolutionStatus::Missing))
-            .count(),
-    );
-
     PathResolutionRefreshOutput {
         row_id: input.row_id,
         revision: input.revision,
         scene_workspace_root,
         path_resolution_cache,
-        missing_path_count_cache,
     }
+}
+
+pub(in crate::gui) fn resolve_path_cache_entries(
+    scene_path: &Path,
+    scene_workspace_root: Option<&Path>,
+    effective_values: Vec<(usize, String)>,
+    resolver: &mut SceneResourceResolver,
+) -> BTreeMap<usize, PathResolutionCacheEntry> {
+    let context = ScenePathResolutionContext::for_scene(scene_path, scene_workspace_root);
+    let resolutions = resolver.resolve_scene_path_values(
+        effective_values.iter().map(|(_, value)| value.as_str()),
+        &context,
+    );
+    effective_values
+        .into_iter()
+        .zip(resolutions)
+        .map(|((index, effective_value), resolution)| {
+            let workspace_relative = resolution
+                .resolved_path
+                .as_deref()
+                .zip(scene_workspace_root)
+                .and_then(|(candidate, root)| {
+                    maya_scene_kit_observe::scene::path_relative_to_root(candidate, root)
+                });
+            (
+                index,
+                PathResolutionCacheEntry {
+                    effective_value,
+                    resolution,
+                    workspace_relative,
+                },
+            )
+        })
+        .collect()
 }
 
 pub(in crate::gui) fn find_missing_path_file_hits(

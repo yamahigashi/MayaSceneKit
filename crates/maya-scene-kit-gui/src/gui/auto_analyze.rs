@@ -1,9 +1,6 @@
 use std::ops::Range;
 
-use super::{
-    path::background::{PathResolutionRefreshInput, resolve_path_resolution_refresh_input},
-    *,
-};
+use super::{path::background::resolve_path_resolution_refresh_input, *};
 
 pub(super) const FILE_LIST_MEMBERSHIP_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 const AUTO_ANALYZE_VISIBLE_REFRESH_DEBOUNCE: Duration = Duration::from_millis(33);
@@ -675,34 +672,11 @@ impl GuiShell {
                                         continue;
                                     };
                                     let row = &shell.rows[index];
-                                    let Some(report) = row.display_paths_report() else {
-                                        continue;
-                                    };
-                                    if !row.needs_path_resolution_refresh() {
-                                        continue;
+                                    if row.needs_path_resolution_refresh()
+                                        && let Some(input) = row.path_resolution_input()
+                                    {
+                                        inputs.push(input);
                                     }
-                                    let effective_values = report
-                                        .entries
-                                        .iter()
-                                        .enumerate()
-                                        .map(|(entry_index, entry)| {
-                                            (
-                                                entry_index,
-                                                row.staged
-                                                    .overrides()
-                                                    .get(&entry_index)
-                                                    .cloned()
-                                                    .unwrap_or_else(|| entry.value.clone()),
-                                            )
-                                        })
-                                        .collect::<Vec<_>>();
-                                    inputs.push(PathResolutionRefreshInput {
-                                        row_id,
-                                        revision: row.path_resolution_revision,
-                                        scene_path: row.path.clone(),
-                                        scene_workspace_root: row.scene_workspace_root.clone(),
-                                        effective_values,
-                                    });
                                 }
                                 if inputs.is_empty() {
                                     return None;
@@ -755,7 +729,6 @@ impl GuiShell {
                                 row.set_path_resolution_state(
                                     result.scene_workspace_root,
                                     result.path_resolution_cache,
-                                    result.missing_path_count_cache,
                                 );
                                 membership_changed |= old_missing != row.missing_path_count()
                                     || old_root != row.scene_workspace_root;

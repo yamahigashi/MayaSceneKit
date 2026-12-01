@@ -170,6 +170,7 @@
   "label.before": "替换前",
   "label.folder": "文件夹",
   "label.evidence": "证据",
+  "label.path_checking": "检查中",
   "label.path_exists": "存在",
   "label.path_missing": "缺失",
   "label.path_unresolved": "未解析",

@@ -222,7 +222,16 @@ impl TableDelegate for PathTableDelegate {
                     .justify_start()
                     .gap_1()
                     .child(path_kind_badge(row.path_kind));
-                if let Some(indicator) = path_resolution_badge_indicator(row.resolution_badge) {
+                if row.checking() {
+                    cell = cell.px_1().child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .child(I18n::new(self.locale).text("label.path_checking")),
+                    );
+                } else if let Some(indicator) =
+                    path_resolution_badge_indicator(row.resolution_badge)
+                {
                     cell = cell.child(indicator);
                 }
                 cell.into_any_element()

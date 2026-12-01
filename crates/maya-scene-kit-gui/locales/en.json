@@ -170,6 +170,7 @@
   "label.before": "Before",
   "label.folder": "Folder",
   "label.evidence": "Evidence",
+  "label.path_checking": "Checking",
   "label.path_exists": "Exists",
   "label.path_missing": "Missing",
   "label.path_unresolved": "Unresolved",

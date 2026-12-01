@@ -898,7 +898,14 @@ struct DiscoveredSceneFile {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+enum PathEntryState<'a> {
+    Pending,
+    Known(&'a PathResolutionCacheEntry),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct PathResolutionCacheEntry {
+    workspace_relative: Option<PathBuf>,
     effective_value: String,
     resolution: ScenePathResolution,
 }
@@ -953,6 +960,12 @@ struct PathTableRow {
     editable: bool,
     editing: bool,
     preview_only: bool,
+}
+
+impl PathTableRow {
+    fn checking(&self) -> bool {
+        !self.preview_only && self.resolution_badge.is_none()
+    }
 }
 
 struct PathTableDelegate {
@@ -1409,96 +1422,85 @@ impl SceneRow {
     fn invalidate_path_resolution_state(&mut self) {
         self.path_resolution_revision = self.path_resolution_revision.wrapping_add(1);
         self.path_resolution_cache.clear();
-        self.missing_path_count_cache = None;
+        self.refresh_missing_path_count_cache();
     }
 
-    fn refresh_path_resolution_cache(&mut self) {
-        let Some(report) = self.display_paths_report() else {
-            self.invalidate_path_resolution_state();
-            return;
-        };
-
-        let context =
-            ScenePathResolutionContext::for_scene(&self.path, self.scene_workspace_root.as_ref());
+    fn path_resolution_input(&self) -> Option<path::background::PathResolutionRefreshInput> {
+        let report = self.display_paths_report()?;
         let effective_values = report
             .entries
             .iter()
             .enumerate()
-            .map(|(entry_index, entry)| {
-                (
-                    entry_index,
-                    self.staged
-                        .overrides()
-                        .get(&entry_index)
-                        .cloned()
-                        .unwrap_or_else(|| entry.value.clone()),
-                )
-            })
-            .collect::<Vec<_>>();
-        let mut resolver = SceneResourceResolver::new();
-        let resolutions = resolver.resolve_scene_path_values(
-            effective_values
-                .iter()
-                .map(|(_, effective_value)| effective_value.as_str()),
-            &context,
-        );
-        self.path_resolution_cache = effective_values
-            .into_iter()
-            .zip(resolutions)
-            .map(|((entry_index, effective_value), resolution)| {
-                (
-                    entry_index,
-                    PathResolutionCacheEntry {
-                        effective_value,
-                        resolution,
-                    },
-                )
+            .map(|(index, entry)| {
+                let value = self.staged.overrides().get(&index).unwrap_or(&entry.value);
+                (index, value.clone())
             })
             .collect();
+        Some(path::background::PathResolutionRefreshInput {
+            row_id: self.id,
+            revision: self.path_resolution_revision,
+            scene_path: self.path.clone(),
+            scene_workspace_root: self.scene_workspace_root.clone(),
+            effective_values,
+        })
+    }
+
+    fn refresh_path_resolution_cache(&mut self) {
+        let Some(input) = self.path_resolution_input() else {
+            self.invalidate_path_resolution_state();
+            return;
+        };
+        self.path_resolution_cache = path::background::resolve_path_cache_entries(
+            &input.scene_path,
+            input.scene_workspace_root.as_deref(),
+            input.effective_values,
+            &mut SceneResourceResolver::new(),
+        );
         self.refresh_missing_path_count_cache();
     }
 
     fn refresh_missing_path_count_cache(&mut self) {
-        let Some(report) = self.display_paths_report() else {
-            self.missing_path_count_cache = None;
-            return;
-        };
-
-        if self.path_resolution_cache.len() != report.entries.len() {
-            self.missing_path_count_cache = None;
-            return;
-        }
-
-        self.missing_path_count_cache = Some(
-            report
-                .entries
-                .iter()
-                .enumerate()
-                .filter(|(entry_index, entry)| {
-                    let effective_value = self
-                        .staged
-                        .overrides()
-                        .get(entry_index)
-                        .map(String::as_str)
-                        .unwrap_or(entry.value.as_str());
-                    let resolution = self.path_resolution(*entry_index, effective_value);
-                    resolution.is_some_and(|resolution| {
-                        matches!(resolution.status, ScenePathResolutionStatus::Missing)
-                    })
-                })
-                .count(),
-        );
+        self.missing_path_count_cache = self.display_paths_report().and_then(|report| {
+            (0..report.entries.len()).try_fold(0, |count, index| {
+                match self.path_entry_state(index) {
+                    PathEntryState::Known(entry) => Some(
+                        count
+                            + usize::from(
+                                entry.resolution.status == ScenePathResolutionStatus::Missing,
+                            ),
+                    ),
+                    PathEntryState::Pending => None,
+                }
+            })
+        });
     }
 
     fn set_path_resolution_state(
         &mut self,
         scene_workspace_root: Option<PathBuf>,
         path_resolution_cache: BTreeMap<usize, PathResolutionCacheEntry>,
-        missing_path_count_cache: Option<usize>,
     ) {
         self.scene_workspace_root = scene_workspace_root;
         self.path_resolution_cache = path_resolution_cache;
-        self.missing_path_count_cache = missing_path_count_cache;
+        self.refresh_missing_path_count_cache();
+    }
+
+    fn path_entry_state(&self, entry_index: usize) -> PathEntryState<'_> {
+        let Some(entry) = self
+            .display_paths_report()
+            .and_then(|report| report.entries.get(entry_index))
+        else {
+            return PathEntryState::Pending;
+        };
+        let value = self
+            .staged
+            .overrides()
+            .get(&entry_index)
+            .unwrap_or(&entry.value);
+        match self.path_resolution_cache.get(&entry_index) {
+            Some(cached) if cached.effective_value == *value => PathEntryState::Known(cached),
+            _ => PathEntryState::Pending,
+        }
     }
 
     fn path_resolution(
