@@ -1976,20 +1976,11 @@ pub(super) fn collect_scene_files_recursively(
     out: &mut Vec<PathBuf>,
     state: &PersistedState,
 ) {
-    let Ok(read_dir) = fs::read_dir(path) else {
-        return;
-    };
-    for entry in read_dir.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            if should_ignore_workspace_directory(&path, state) {
-                continue;
-            }
-            collect_scene_files_recursively(&path, out, state);
-        } else if detect_format(&path).is_some() {
-            out.push(path);
-        }
-    }
+    out.extend(
+        discover_workspace_scene_files(path, state)
+            .into_iter()
+            .map(|scene| scene.path),
+    );
 }
 
 pub(super) fn discover_workspace_scene_files(
@@ -1997,7 +1988,13 @@ pub(super) fn discover_workspace_scene_files(
     state: &PersistedState,
 ) -> Vec<DiscoveredSceneFile> {
     let mut out = Vec::new();
-    discover_workspace_scene_files_recursively(path, &mut out, state);
+    discover_workspace_scene_files_recursively(
+        path,
+        &mut out,
+        state,
+        &mut BTreeSet::new(),
+        &mut BTreeSet::new(),
+    );
     out
 }
 
@@ -2005,17 +2002,29 @@ fn discover_workspace_scene_files_recursively(
     path: &Path,
     out: &mut Vec<DiscoveredSceneFile>,
     state: &PersistedState,
+    visited_directories: &mut BTreeSet<PathBuf>,
+    visited_files: &mut BTreeSet<PathBuf>,
 ) {
+    if !visited_directories.insert(workspace_scan_identity(path)) {
+        return;
+    }
     let Ok(read_dir) = fs::read_dir(path) else {
         return;
     };
-    for entry in read_dir.flatten() {
-        let path = entry.path();
+    let mut entries: Vec<_> = read_dir.flatten().map(|entry| entry.path()).collect();
+    entries.sort_unstable();
+    for path in entries {
         if path.is_dir() {
             if should_ignore_workspace_directory(&path, state) {
                 continue;
             }
-            discover_workspace_scene_files_recursively(&path, out, state);
+            discover_workspace_scene_files_recursively(
+                &path,
+                out,
+                state,
+                visited_directories,
+                visited_files,
+            );
             continue;
         }
         if detect_format(&path).is_none() {
@@ -2024,7 +2033,7 @@ fn discover_workspace_scene_files_recursively(
         let Ok(metadata) = fs::metadata(&path) else {
             continue;
         };
-        if !metadata.is_file() {
+        if !metadata.is_file() || !visited_files.insert(workspace_scan_identity(&path)) {
             continue;
         }
         out.push(DiscoveredSceneFile {
@@ -2039,6 +2048,10 @@ fn discover_workspace_scene_files_recursively(
             path,
         });
     }
+}
+
+fn workspace_scan_identity(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 #[cfg(test)]

@@ -1431,6 +1431,77 @@ fn collect_scene_files_recursively_matches_ignore_names_case_insensitively() {
     assert!(out.is_empty());
 }
 
+#[cfg(any(unix, windows))]
+#[test]
+fn workspace_scan_skips_link_to_root() {
+    let root = tempdir().unwrap();
+    let nested = root.path().join("Sample");
+    fs::create_dir(&nested).unwrap();
+    let scene = nested.join("Example.ma");
+    fs::write(&scene, "").unwrap();
+    let link = nested.join("TestScene");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(root.path(), &link).unwrap();
+    #[cfg(windows)]
+    assert!(
+        std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(root.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let mut out = Vec::new();
+    collect_scene_files_recursively(root.path(), &mut out, &ignore_state(false, &[]));
+    assert_eq!(out, [scene]);
+}
+
+#[cfg(unix)]
+#[test]
+fn workspace_scan_keeps_first_directory_alias() {
+    let root = tempdir().unwrap();
+    let target = root.path().join("Sample");
+    let link = root.path().join("Example");
+    fs::create_dir(&target).unwrap();
+    fs::write(target.join("Example.ma"), "").unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+
+    let mut out = Vec::new();
+    collect_scene_files_recursively(root.path(), &mut out, &ignore_state(false, &[]));
+    assert_eq!(out, [link.join("Example.ma")]);
+}
+
+#[cfg(unix)]
+#[test]
+fn workspace_scan_keeps_first_file_alias() {
+    let root = tempdir().unwrap();
+    let target = root.path().join("Example.ma");
+    let link = root.path().join("Example.mb");
+    fs::write(&target, "").unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+
+    let mut out = Vec::new();
+    collect_scene_files_recursively(root.path(), &mut out, &ignore_state(false, &[]));
+    assert_eq!(out, [target]);
+}
+
+#[cfg(unix)]
+#[test]
+fn workspace_scan_follows_external_directory_once() {
+    let root = tempdir().unwrap();
+    let external = tempdir().unwrap();
+    fs::write(external.path().join("Example.ma"), "").unwrap();
+    let first = root.path().join("Example");
+    std::os::unix::fs::symlink(external.path(), root.path().join("Sample")).unwrap();
+    std::os::unix::fs::symlink(external.path(), &first).unwrap();
+
+    let mut out = Vec::new();
+    collect_scene_files_recursively(root.path(), &mut out, &ignore_state(false, &[]));
+    assert_eq!(out, [first.join("Example.ma")]);
+}
+
 #[test]
 fn auto_analyze_queue_prioritizes_high_before_viewport_before_low() {
     let mut queue = AutoAnalyzeQueueState::default();
