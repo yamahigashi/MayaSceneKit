@@ -58,18 +58,23 @@ pub(crate) fn run_replace_paths(
         let options = materialize_options(node_info_paths, max_bytes)
             .with_operation_mode(OperationMode::Forensic);
 
-        let files =
-            match collect_scene_files(input).map(|collection| collection.warn_and_take_files()) {
-                Ok(v) if !v.is_empty() => v,
-                Ok(_) => {
-                    eprintln!("error: no .ma/.mb files found: {}", input.display());
-                    return 2;
-                }
-                Err(e) => {
-                    eprintln!("error: {e}");
-                    return 2;
-                }
-            };
+        let collection = match collect_scene_files(input) {
+            Ok(collection) => collection,
+            Err(error) => {
+                eprintln!("error: {error}");
+                return 2;
+            }
+        };
+        let read_failure = collection.has_read_failure();
+        let files = collection.warn_and_take_files();
+        if read_failure {
+            eprintln!("error: input tree could not be read completely; nothing was written");
+            return 2;
+        }
+        if files.is_empty() {
+            eprintln!("error: no .ma/.mb files found: {}", input.display());
+            return 2;
+        }
 
         if input.is_file() {
             let src = &files[0];

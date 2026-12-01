@@ -246,3 +246,55 @@ fn binary_link_is_listed_once_with_alias() {
     assert_eq!(doc["files"].as_array().unwrap().len(), 1);
     assert_eq!(doc["files"][0]["aliases"].as_array().unwrap().len(), 1);
 }
+
+#[test]
+fn replace_writes_nothing_when_a_subdirectory_is_unreadable() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let input = tempdir().unwrap();
+    let output_dir = tempdir().unwrap();
+    let sample = input.path().join("Sample");
+    fs::create_dir(&sample).unwrap();
+    fs::write(sample.join("TestScene.ma"), CLEAN).unwrap();
+    fs::write(
+        input.path().join("Example.ma"),
+        concat!(
+            "//Maya ASCII 2026 scene\nrequires maya \"2026\";\n",
+            "createNode file -n \"Example\";\n",
+            "setAttr \".ftn\" -type \"string\" \"asset/example/file.png\";\n",
+        ),
+    )
+    .unwrap();
+
+    let permissions = fs::metadata(&sample).unwrap().permissions();
+    fs::set_permissions(&sample, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read_dir(&sample).is_ok() {
+        // Privileged users can read directories even with mode 000.
+        fs::set_permissions(&sample, permissions).unwrap();
+        return;
+    }
+    let result = Command::new(env!("CARGO_BIN_EXE_maya-scene-kit"))
+        .arg("replace")
+        .arg(input.path())
+        .args(["--rule", "asset/example=asset/sample", "--out-dir"])
+        .arg(output_dir.path())
+        .output();
+    fs::set_permissions(&sample, permissions).unwrap();
+    let output = result.unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains(&format!(
+        "warning: {}: cannot read directory: ",
+        sample.display()
+    )));
+    assert_eq!(
+        stderr.lines().last(),
+        Some("error: input tree could not be read completely; nothing was written")
+    );
+    assert_eq!(fs::read_dir(output_dir.path()).unwrap().count(), 0);
+}

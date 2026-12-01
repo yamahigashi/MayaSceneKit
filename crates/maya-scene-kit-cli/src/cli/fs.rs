@@ -4,6 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use maya_scene_kit_observe::scene::path_relative_to_root;
 use serde_json::json;
 use thiserror::Error;
 
@@ -252,11 +253,16 @@ pub(super) struct SceneFileDetails {
 }
 
 pub(super) struct SceneFileIssue {
+    read_failure: bool,
     pub(super) path: PathBuf,
     pub(super) message: String,
 }
 
 impl SceneFileCollection {
+    pub(super) fn has_read_failure(&self) -> bool {
+        self.issues.iter().any(|issue| issue.read_failure)
+    }
+
     pub(super) fn warn_and_take_files(self) -> Vec<PathBuf> {
         for issue in self.issues {
             eprintln!("warning: {}: {}", issue.path.display(), issue.message);
@@ -298,13 +304,36 @@ pub(super) fn collect_scene_files(input: &Path) -> std::io::Result<SceneFileColl
         if !visited_dirs.insert(canonical) {
             continue;
         }
-        for entry in fs::read_dir(&dir)? {
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if dir == input => return Err(error),
+            Err(error) => {
+                issues.push(SceneFileIssue {
+                    path: dir,
+                    read_failure: true,
+                    message: format!("cannot read directory: {error}"),
+                });
+                continue;
+            }
+        };
+        for entry in entries {
             let entry = entry?;
             let path = entry.path();
-            let metadata = fs::symlink_metadata(&path)?;
+            let metadata = match fs::symlink_metadata(&path) {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    issues.push(SceneFileIssue {
+                        path,
+                        read_failure: true,
+                        message: format!("cannot read entry: {error}"),
+                    });
+                    continue;
+                }
+            };
             if is_directory_reparse_point(&metadata) {
                 issues.push(SceneFileIssue {
                     path,
+                    read_failure: false,
                     message: "directory symlink skipped without traversal".to_string(),
                 });
                 continue;
@@ -320,14 +349,17 @@ pub(super) fn collect_scene_files(input: &Path) -> std::io::Result<SceneFileColl
                     }
                     Ok(target) if target.is_dir() => issues.push(SceneFileIssue {
                         path,
+                        read_failure: false,
                         message: "directory symlink skipped without traversal".to_string(),
                     }),
                     Ok(_) => issues.push(SceneFileIssue {
                         path,
+                        read_failure: false,
                         message: "symlink target is not a regular file".to_string(),
                     }),
                     Err(error) if is_scene_file(&path) => issues.push(SceneFileIssue {
                         path,
+                        read_failure: false,
                         message: format!("cannot read symlink target: {error}"),
                     }),
                     Err(_) => {}
@@ -344,7 +376,6 @@ pub(super) fn collect_scene_files(input: &Path) -> std::io::Result<SceneFileColl
 
     out.sort();
     issues.sort_by(|a, b| a.path.cmp(&b.path));
-    let root = fs::canonicalize(input)?;
     let mut canonical_files = BTreeMap::<PathBuf, PathBuf>::new();
     let mut details = BTreeMap::<PathBuf, SceneFileDetails>::new();
     let mut files = Vec::new();
@@ -357,7 +388,7 @@ pub(super) fn collect_scene_files(input: &Path) -> std::io::Result<SceneFileColl
                 path.clone(),
                 SceneFileDetails {
                     aliases: Vec::new(),
-                    outside_input_tree: !canonical.starts_with(&root),
+                    outside_input_tree: path_relative_to_root(&canonical, input).is_none(),
                 },
             );
             canonical_files.insert(canonical, path.clone());
@@ -440,5 +471,67 @@ mod paths_report_tests {
         .unwrap();
         assert_eq!(single["validation_state"], "validated");
         assert_eq!(collection["files"][0]["validation_state"], "validated");
+    }
+}
+
+#[cfg(all(test, unix))]
+mod collection_tests {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    use super::*;
+
+    #[test]
+    fn unreadable_subdirectory_records_issue() {
+        let temp = tempfile::tempdir().unwrap();
+        let scene = temp.path().join("Example.ma");
+        let sample = temp.path().join("Sample");
+        fs::write(&scene, []).unwrap();
+        fs::create_dir(&sample).unwrap();
+        let permissions = fs::metadata(&sample).unwrap().permissions();
+        fs::set_permissions(&sample, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read_dir(&sample).is_ok() {
+            // Privileged users can read directories even with mode 000.
+            fs::set_permissions(&sample, permissions).unwrap();
+            return;
+        }
+        let result = collect_scene_files(temp.path());
+        fs::set_permissions(&sample, permissions).unwrap();
+        let collection = result.unwrap();
+        assert_eq!(collection.files, [scene]);
+        assert_eq!(collection.issues.len(), 1);
+        assert_eq!(collection.issues[0].path, sample);
+        assert!(
+            collection.issues[0]
+                .message
+                .starts_with("cannot read directory: ")
+        );
+    }
+
+    #[test]
+    fn symlinked_input_distinguishes_external_scene() {
+        let temp = tempfile::tempdir().unwrap();
+        let sample = temp.path().join("Sample");
+        fs::create_dir(&sample).unwrap();
+        fs::write(sample.join("Example.ma"), []).unwrap();
+        let external = temp.path().join("TestScene.ma");
+        fs::write(&external, []).unwrap();
+        symlink(external, sample.join("TestScene.ma")).unwrap();
+        let input = temp.path().join("Example");
+        symlink(sample, &input).unwrap();
+        let collection = collect_scene_files(&input).unwrap();
+        assert!(!collection.details[&input.join("Example.ma")].outside_input_tree);
+        assert!(collection.details[&input.join("TestScene.ma")].outside_input_tree);
+    }
+
+    #[test]
+    fn input_with_parent_segment_keeps_scene_inside() {
+        let temp = tempfile::tempdir().unwrap();
+        fs::create_dir(temp.path().join("Example")).unwrap();
+        fs::create_dir(temp.path().join("Sample")).unwrap();
+        let input = temp.path().join("Example/../Sample");
+        let scene = input.join("Example.ma");
+        fs::write(&scene, []).unwrap();
+        let collection = collect_scene_files(&input).unwrap();
+        assert!(!collection.details[&scene].outside_input_tree);
     }
 }
