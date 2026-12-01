@@ -81,10 +81,13 @@ pub use self::{
         ObserveCacheStore, ObservedSceneSnapshot,
     },
     public::{AsciiDecodePolicy, OperationMode, SceneFormat, ValidationState},
-    query::resolve::{
-        SceneFileIdentity, ScenePathResolutionContext, SceneResourceResolver,
-        find_scene_workspace_root, path_relative_to_root, scene_path_literal_style,
-        scene_path_value_style,
+    query::{
+        path_variables::{ScenePathVariableError, ScenePathVariables},
+        resolve::{
+            SceneFileIdentity, ScenePathResolutionContext, SceneResourceResolver,
+            find_scene_workspace_root, path_relative_to_root, scene_path_literal_style,
+            scene_path_value_style,
+        },
     },
     source::{
         ExecutionObservationBundle, LoadOptions, Loader, ObservationBundle, ReadStability,
