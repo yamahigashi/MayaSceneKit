@@ -107,7 +107,18 @@ fn lexical_probe_key(path: &Path) -> String {
 }
 
 fn lexical_normalize_path_string(value: &str) -> String {
-    let normalized = value.replace('\\', "/");
+    let mut normalized = value.replace('\\', "/");
+    if let Some(path) = normalized.strip_prefix("//?/") {
+        if matches!(path.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic()) {
+            normalized.replace_range(..4, "");
+        } else if path
+            .as_bytes()
+            .get(..4)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"UNC/"))
+        {
+            normalized.replace_range(..8, "//");
+        }
+    }
     let mut segments = Vec::new();
 
     if let Some(stripped) = normalized.strip_prefix("//") {
@@ -927,6 +938,33 @@ mod tests {
         );
         assert_eq!(resolution.status, ScenePathResolutionStatus::Exists);
         assert_eq!(resolution.resolved_path, Some(source_target));
+    }
+
+    #[test]
+    fn lexical_probe_key_normalizes_verbatim_drive() {
+        assert_eq!(
+            lexical_normalize_path_string(r"\\?\c:\Sample\..\Example.ma"),
+            lexical_normalize_path_string("C:/Example.ma")
+        );
+    }
+
+    #[test]
+    fn lexical_probe_key_normalizes_verbatim_unc() {
+        let ordinary = "//sample-host/share/Example.ma";
+        assert_eq!(lexical_normalize_path_string(ordinary), ordinary);
+        let volume = r"\\?\Volume{Sample}\Example.ma";
+        assert_eq!(
+            lexical_normalize_path_string(volume),
+            "//?/Volume{Sample}/Example.ma"
+        );
+        assert_ne!(
+            lexical_normalize_path_string(volume),
+            lexical_normalize_path_string("Volume{Sample}/Example.ma")
+        );
+        assert_eq!(
+            lexical_normalize_path_string(r"\\?\UNC\sample-host\share\Example.ma"),
+            lexical_normalize_path_string(ordinary)
+        );
     }
 
     #[test]
