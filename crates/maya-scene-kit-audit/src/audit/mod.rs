@@ -15,7 +15,7 @@ use maya_scene_kit_observe::scene::{
     SceneFileIdentity, ScenePathResolutionContext, SceneResourceResolver, detect_scene_format,
     evidence::ExecutionCoverageIssueDetail,
     execution::{MelSinkArgKind, check_python_parse_budget_with_max_bytes},
-    paths::{PathKind, ScenePathResolutionStatus},
+    paths::{PathKind, ScenePathResolutionStatus, ScenePathUnresolvedReason},
 };
 
 pub use self::{rules::ScriptAuditPlan, source::audit_source_text};
@@ -779,7 +779,8 @@ impl<'a> ReferenceAuditRun<'a> {
     ) {
         let workspace_root = self.resolver.find_scene_workspace_root(source_path);
         let resolution_context =
-            ScenePathResolutionContext::for_scene(source_path, workspace_root.as_ref());
+            ScenePathResolutionContext::for_scene(source_path, workspace_root.as_ref())
+                .with_variables(self.graph_options.path_variables.clone());
         let resolution = self
             .resolver
             .resolve_scene_path_value(raw_target, &resolution_context);
@@ -865,7 +866,28 @@ impl<'a> ReferenceAuditRun<'a> {
                     scene_path: None,
                     source_path: Some(source_path.to_path_buf()),
                     raw_target: Some(raw_target.to_string()),
-                    message: "reference target could not be resolved".to_string(),
+                    message: {
+                        let base = "reference target could not be resolved";
+                        match resolution.unresolved_reason {
+                            Some(ScenePathUnresolvedReason::UndefinedVariables { names }) => {
+                                format!("{base}: undefined path variables: {}", names.join(", "))
+                            }
+                            Some(ScenePathUnresolvedReason::NotationNotExpandedOnThisPlatform) => {
+                                format!("{base}: notation not expanded on this platform")
+                            }
+                            Some(ScenePathUnresolvedReason::MultiLocationVariable { names }) => {
+                                format!(
+                                    "{base}: multi-location path variables: {}",
+                                    names.join(", ")
+                                )
+                            }
+                            Some(
+                                ScenePathUnresolvedReason::NoBaseDirectory
+                                | ScenePathUnresolvedReason::EmptyRelativePath,
+                            )
+                            | None => base.to_owned(),
+                        }
+                    },
                 }));
             }
             (ScenePathResolutionStatus::Exists, None) => {}

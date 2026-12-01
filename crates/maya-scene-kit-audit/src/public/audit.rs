@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use maya_scene_kit_observe::scene::{
+    ScenePathVariables,
     core::{SceneFormat, ValidationState},
     evidence::{
         DependencyFact, ExecutionCoverageIssue, ExecutionCoverageIssueKind, ExecutionCoverageState,
@@ -45,7 +46,7 @@ pub const DEFAULT_REFERENCE_GRAPH_MAX_SCENES: usize = 4096;
 /// only the supplied roots: outgoing reference edges are still recorded, but
 /// referenced scenes are not queued or loaded, and skipping them is treated as
 /// intentional rather than a traversal issue.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReferenceGraphOptions {
     /// When `false`, audit only the root scenes and do not descend into references.
     pub recursive: bool,
@@ -57,12 +58,15 @@ pub struct ReferenceGraphOptions {
     /// is rejected with a scene-limit traversal issue when the number of admitted
     /// scenes has already reached max_scenes.
     pub max_scenes: usize,
+    /// Variables registered by the caller for reference target resolution.
+    pub path_variables: ScenePathVariables,
 }
 
 impl Default for ReferenceGraphOptions {
     fn default() -> Self {
         Self {
             recursive: true,
+            path_variables: ScenePathVariables::default(),
             max_depth: DEFAULT_REFERENCE_GRAPH_MAX_DEPTH,
             max_scenes: DEFAULT_REFERENCE_GRAPH_MAX_SCENES,
         }
