@@ -9698,6 +9698,42 @@ fn workspace_relative_override_value_for_entry_converts_absolute_values_inside_w
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn workspace_relative_override_value_for_entry_converts_real_path_under_symlinked_workspace() {
+    let dir = tempdir().expect("tmpdir");
+    let workspace = dir.path().join("Sample");
+    fs::create_dir_all(workspace.join("sourceimages")).expect("mkdir sourceimages");
+    fs::write(workspace.join("workspace.mel"), "").expect("workspace");
+    let texture = workspace.join("sourceimages/Example.tx");
+    fs::write(&texture, "").expect("write texture");
+    let alias = dir.path().join("Example");
+    std::os::unix::fs::symlink(&workspace, &alias).expect("symlink");
+    let scene = alias.join("TestScene.ma");
+    let absolute = texture.to_string_lossy().replace('\\', "/");
+    fs::write(
+        &scene,
+        format!(
+            concat!(
+                "//Maya ASCII 2026 scene\n",
+                "createNode file -n \"Example\";\n",
+                "    setAttr \".ftn\" -type \"string\" \"{absolute}\";\n",
+            ),
+            absolute = absolute
+        ),
+    )
+    .expect("write scene");
+
+    let mut row = test_row(1, &scene);
+    row.paths_report = Some(collect_scene_paths(&scene, PathKind::All).expect("paths"));
+    row.refresh_path_resolution_cache();
+
+    assert_eq!(
+        workspace_relative_override_value_for_entry(&row, 0, PathCollectRewriteMode::PlainRelative),
+        Some("sourceimages/Example.tx".to_string()),
+    );
+}
+
 #[test]
 fn workspace_relative_override_value_for_entry_skips_existing_relative_values() {
     let dir = tempdir().expect("tmpdir");

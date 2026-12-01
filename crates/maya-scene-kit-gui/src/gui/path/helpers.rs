@@ -3,6 +3,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use maya_scene_kit_observe::scene::path_relative_to_root;
+
 use super::super::*;
 
 pub(in crate::gui) fn replace_overrides_for_row_from_map(
@@ -52,24 +54,32 @@ pub(in crate::gui) fn write_back_selected_scene_path(
     workspace_root: Option<&Path>,
     value_style: ScenePathValueStyle,
 ) -> String {
-    if let Some(workspace_root) = workspace_root {
-        if let Ok(relative) = selected_path.strip_prefix(workspace_root) {
-            let relative = scene_path_string(relative);
-            if !relative.is_empty() {
-                return match value_style {
-                    ScenePathValueStyle::DoubleSlashWorkspaceRelative => {
-                        format!(
-                            "{}//{}",
-                            scene_path_string(workspace_root),
-                            relative.trim_start_matches('/')
-                        )
-                    }
-                    _ => relative,
-                };
-            }
-        }
+    if let Some(root) = workspace_root
+        && let Some(relative) = path_relative_to_root(selected_path, root)
+    {
+        return workspace_path_value(selected_path, root, &relative, value_style);
     }
     scene_path_string(selected_path)
+}
+
+fn workspace_path_value(
+    path: &Path,
+    root: &Path,
+    relative: &Path,
+    style: ScenePathValueStyle,
+) -> String {
+    let relative = scene_path_string(relative);
+    if relative.is_empty() {
+        return scene_path_string(path);
+    }
+    match style {
+        ScenePathValueStyle::DoubleSlashWorkspaceRelative => format!(
+            "{}//{}",
+            scene_path_string(root),
+            relative.trim_start_matches('/')
+        ),
+        _ => relative,
+    }
 }
 
 pub(in crate::gui) fn shared_workspace_root_for_targets(
@@ -208,11 +218,10 @@ pub(in crate::gui) fn workspace_relative_override_value_for_entry(
         .path_resolution(entry_index, &current_value)
         .or(fallback.as_ref())?;
     let resolved_path = resolution.resolved_path.as_deref()?;
-    resolved_path.strip_prefix(workspace_root).ok()?;
+    let relative = path_relative_to_root(resolved_path, workspace_root)?;
 
     let value_style = path_collect_rewrite_value_style(rewrite_mode)?;
-    let next_value =
-        write_back_selected_scene_path(resolved_path, Some(workspace_root), value_style);
+    let next_value = workspace_path_value(resolved_path, workspace_root, &relative, value_style);
     (next_value != current_value).then_some(next_value)
 }
 

@@ -4,6 +4,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use maya_scene_kit_observe::scene::path_relative_to_root;
+
 use super::{
     super::*,
     helpers::{
@@ -85,7 +87,7 @@ pub(in crate::gui) fn path_collect_destination_supports_rewrite_mode(
         PathCollectRewriteMode::Absolute => true,
         PathCollectRewriteMode::WorkspaceDoubleSlashRelative
         | PathCollectRewriteMode::PlainRelative => {
-            destination_folder.strip_prefix(workspace_root).is_ok()
+            path_relative_to_root(destination_folder, workspace_root).is_some()
         }
     }
 }

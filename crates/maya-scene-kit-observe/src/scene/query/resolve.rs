@@ -1,6 +1,6 @@
 use std::{
     collections::BTreeMap,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 use crate::scene::paths::{ScenePathResolution, ScenePathResolutionStatus, ScenePathValueStyle};
@@ -363,6 +363,85 @@ fn find_scene_workspace_root_uncached(scene_path: &Path) -> Option<PathBuf> {
     }
 }
 
+pub fn path_relative_to_root(path: &Path, root: &Path) -> Option<PathBuf> {
+    if let Ok(relative) = path.strip_prefix(root) {
+        return Some(relative.to_path_buf());
+    }
+
+    let path = resolve_existing_ancestor(path);
+    let root = resolve_existing_ancestor(root);
+    let mut components = path.components();
+    for expected in root.components() {
+        if !components_match(components.next()?, expected) {
+            return None;
+        }
+    }
+    Some(components.as_path().to_path_buf())
+}
+
+fn resolve_existing_ancestor(path: &Path) -> PathBuf {
+    for ancestor in path.ancestors() {
+        let candidate = if ancestor.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            ancestor
+        };
+        if !candidate.exists() {
+            continue;
+        }
+        let Ok(mut resolved) = candidate.canonicalize() else {
+            break;
+        };
+        for component in path
+            .strip_prefix(ancestor)
+            .expect("ancestor prefix")
+            .components()
+        {
+            match component {
+                Component::ParentDir => {
+                    resolved.pop();
+                }
+                Component::CurDir => {}
+                _ => resolved.push(component),
+            }
+        }
+        return resolved;
+    }
+    path.to_path_buf()
+}
+
+#[cfg(not(windows))]
+fn components_match(left: Component<'_>, right: Component<'_>) -> bool {
+    left == right
+}
+
+#[cfg(windows)]
+fn components_match(left: Component<'_>, right: Component<'_>) -> bool {
+    use std::path::Prefix;
+    fn same_name(left: &std::ffi::OsStr, right: &std::ffi::OsStr) -> bool {
+        left.as_encoded_bytes()
+            .eq_ignore_ascii_case(right.as_encoded_bytes())
+    }
+
+    match (left, right) {
+        (Component::Normal(a), Component::Normal(b)) => {
+            a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+        }
+        (Component::Prefix(a), Component::Prefix(b)) => match (a.kind(), b.kind()) {
+            (Prefix::Disk(a), Prefix::Disk(b))
+            | (Prefix::VerbatimDisk(a), Prefix::VerbatimDisk(b)) => a.eq_ignore_ascii_case(&b),
+            (Prefix::UNC(a, b), Prefix::UNC(c, d))
+            | (Prefix::VerbatimUNC(a, b), Prefix::VerbatimUNC(c, d)) => {
+                same_name(a, c) && same_name(b, d)
+            }
+            (Prefix::Verbatim(a), Prefix::Verbatim(b))
+            | (Prefix::DeviceNS(a), Prefix::DeviceNS(b)) => same_name(a, b),
+            _ => false,
+        },
+        _ => left == right,
+    }
+}
+
 pub fn find_scene_workspace_root(scene_path: impl AsRef<Path>) -> Option<PathBuf> {
     SceneResourceResolver::new().find_scene_workspace_root(scene_path)
 }
@@ -381,6 +460,94 @@ mod tests {
         resolve_scene_path_candidates_with_probe,
     };
     use crate::scene::paths::{ScenePathResolutionStatus, ScenePathValueStyle};
+
+    #[test]
+    fn lexical_relative_part_preserves_spelling() {
+        let root = Path::new("Sample");
+        for path in [root, Path::new("Sample/sourceimages//../Example.ma")] {
+            assert_eq!(
+                super::path_relative_to_root(path, root)
+                    .unwrap()
+                    .as_os_str(),
+                path.strip_prefix(root).unwrap().as_os_str()
+            );
+        }
+    }
+
+    #[test]
+    fn sibling_with_shared_name_prefix_is_outside_root() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            super::path_relative_to_root(
+                &dir.path().join("SampleOther/Example.ma"),
+                &dir.path().join("Sample")
+            ),
+            None
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_root_resolves_existing_and_missing_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("Sample");
+        let alias = dir.path().join("Example");
+        std::fs::create_dir_all(workspace.join("sourceimages")).unwrap();
+        std::os::unix::fs::symlink(&workspace, &alias).unwrap();
+        let relative = Path::new("sourceimages/Example.ma");
+        let path = workspace.join(relative);
+        for existing in [false, true] {
+            if existing {
+                fs::write(&path, []).unwrap();
+            }
+            assert!(path.strip_prefix(&alias).is_err());
+            assert_eq!(
+                super::path_relative_to_root(&path, &alias).as_deref(),
+                Some(relative)
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn missing_parent_segment_resolves_back_inside_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Sample");
+        fs::create_dir(&root).unwrap();
+        let path = dir.path().join("Example/../Sample/Example.ma");
+        assert!(path.strip_prefix(&root).is_err());
+        assert_eq!(
+            super::path_relative_to_root(&path, &root).as_deref(),
+            Some(Path::new("Example.ma"))
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn root_matches_different_case() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Sample");
+        fs::create_dir(&root).unwrap();
+        let path = dir.path().join("sample/Example.ma");
+        fs::write(root.join("Example.ma"), []).unwrap();
+        assert_eq!(
+            super::path_relative_to_root(&path, &root).as_deref(),
+            Some(Path::new("Example.ma"))
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn verbatim_root_matches_ordinary_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let path = dir.path().join("Example.ma");
+        fs::write(&path, []).unwrap();
+        assert_eq!(
+            super::path_relative_to_root(&path, &root).as_deref(),
+            Some(Path::new("Example.ma"))
+        );
+    }
 
     #[test]
     fn find_scene_workspace_root_returns_nearest_workspace() {
