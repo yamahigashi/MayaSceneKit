@@ -102,6 +102,13 @@ pub(super) fn build_parser() -> Command {
                         .value_parser(clap::value_parser!(PathBuf)),
                 )
                 .arg(
+                    Arg::new("path-var")
+                        .long("path-var")
+                        .value_name("NAME=VALUE")
+                        .action(ArgAction::Append)
+                        .help("Register a variable for reference paths (repeatable)"),
+                )
+                .arg(
                     Arg::new("rule")
                         .long("rule")
                         .action(ArgAction::Append)

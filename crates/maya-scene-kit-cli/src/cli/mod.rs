@@ -105,6 +105,12 @@ pub fn main(argv: Vec<std::ffi::OsString>) -> i32 {
             run_script_audit(ScriptAuditArgs {
                 input,
                 inline_rules: rules,
+                path_vars: m
+                    .get_many::<String>("path-var")
+                    .into_iter()
+                    .flatten()
+                    .map(String::as_str)
+                    .collect(),
                 allowlist_paths: &allowlist_paths,
                 json_output,
                 summary_only,

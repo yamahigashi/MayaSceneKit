@@ -25,11 +25,13 @@ use super::super::{
 };
 use crate::scene::{
     AllowlistSource, AuditAllowlist, AuditOptions, AuditReport, ExecutionCoverageIssue,
-    SceneToolError, audit_reference_graph_roots_with_options_and_digests, build_script_audit_plan,
+    ReferenceGraphOptions, ScenePathVariables, SceneToolError,
+    audit_reference_graph_roots_with_traversal_options_and_digests, build_script_audit_plan,
 };
 
 pub(crate) struct ScriptAuditArgs<'a> {
     pub(crate) input: &'a Path,
+    pub(crate) path_vars: Vec<&'a str>,
     pub(crate) inline_rules: Vec<String>,
     pub(crate) allowlist_paths: &'a [PathBuf],
     pub(crate) json_output: bool,
@@ -44,6 +46,7 @@ pub(crate) fn run_script_audit(args: ScriptAuditArgs<'_>) -> i32 {
         let ScriptAuditArgs {
             input,
             inline_rules,
+            path_vars,
             allowlist_paths,
             json_output,
             summary_only,
@@ -51,6 +54,22 @@ pub(crate) fn run_script_audit(args: ScriptAuditArgs<'_>) -> i32 {
             node_info_paths,
             max_bytes,
         } = args;
+
+        let mut pairs = Vec::with_capacity(path_vars.len());
+        for argument in path_vars {
+            let Some(pair) = argument.split_once('=') else {
+                eprintln!("error: --path-var requires NAME=VALUE");
+                return 2;
+            };
+            pairs.push(pair);
+        }
+        let path_variables = match ScenePathVariables::new(pairs) {
+            Ok(table) => table,
+            Err(error) => {
+                eprintln!("error: --path-var: {error}");
+                return 2;
+            }
+        };
 
         let plan = match build_script_audit_plan(inline_rules, max_preview) {
             Ok(plan) => plan,
@@ -87,11 +106,15 @@ pub(crate) fn run_script_audit(args: ScriptAuditArgs<'_>) -> i32 {
         };
 
         let audit_options = AuditOptions::strict_default();
-        let mut graph_report = audit_reference_graph_roots_with_options_and_digests(
+        let mut graph_report = audit_reference_graph_roots_with_traversal_options_and_digests(
             collection.files.iter().map(PathBuf::as_path),
             &plan,
             &load_options,
             audit_options,
+            ReferenceGraphOptions {
+                path_variables,
+                ..ReferenceGraphOptions::recursive_default()
+            },
             false,
         );
         if !collection.issues.is_empty() {
@@ -591,6 +614,7 @@ mod tests {
         let code = run_script_audit(ScriptAuditArgs {
             input: &source,
             inline_rules: Vec::new(),
+            path_vars: Vec::new(),
             allowlist_paths: &[],
             json_output: true,
             summary_only: false,
@@ -709,6 +733,7 @@ fn graph_paths_json(
 #[cfg(test)]
 mod graph_json_tests {
     use super::*;
+    use crate::scene::audit_reference_graph_roots_with_options_and_digests;
 
     #[test]
     fn graph_paths_match_serde_for_utf8() {

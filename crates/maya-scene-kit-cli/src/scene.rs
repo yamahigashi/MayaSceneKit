@@ -4,6 +4,7 @@ use std::path::Path;
 pub use maya_scene_kit_audit::{
     audit::{
         ScriptAuditPlan, audit_observation, audit_reference_graph_roots_with_options_and_digests,
+        audit_reference_graph_roots_with_traversal_options_and_digests,
         build_parse_budget_blocked_audit_report, build_script_audit_plan,
     },
     scene::{
@@ -12,8 +13,8 @@ pub use maya_scene_kit_audit::{
         AuditGraphRoot, AuditHit, AuditNotice, AuditNoticeCode, AuditOptions, AuditProfile,
         AuditReferenceEdge, AuditReport, AuditReviewCode, AuditReviewDetail, AuditReviewSignal,
         AuditSeverity, AuditSinkKind, AuditSurface, AuditSurfaceDerivation, AuditTraversalIssue,
-        AuditTraversalIssueKind, ScriptAuditReport, StaticAuditFindingDetail,
-        StaticAuditReviewDetail,
+        AuditTraversalIssueKind, ReferenceGraphOptions, ScriptAuditReport,
+        StaticAuditFindingDetail, StaticAuditReviewDetail,
     },
 };
 #[allow(unused_imports)]
@@ -49,8 +50,9 @@ pub use maya_scene_kit_observe::scene::paths::{
 pub use maya_scene_kit_observe::scene::scripts::ScriptNodeEntry;
 #[allow(unused_imports)]
 pub use maya_scene_kit_observe::scene::{
-    LoadOptions, Loader, MbParseBudget, check_script_nodes_with_options,
-    collect_scene_dump_with_options, collect_scene_paths, collect_scene_paths_with_options,
+    LoadOptions, Loader, MbParseBudget, ScenePathVariableError, ScenePathVariables,
+    check_script_nodes_with_options, collect_scene_dump_with_options, collect_scene_paths,
+    collect_scene_paths_with_options,
 };
 
 #[cfg(test)]
