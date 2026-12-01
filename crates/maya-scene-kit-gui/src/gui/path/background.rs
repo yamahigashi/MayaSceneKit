@@ -1,0 +1,219 @@
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    fs,
+    path::{Path, PathBuf},
+};
+
+use super::{
+    super::*,
+    collect::{PathCollectPlan, PathCollectResult},
+    search::path_search_hit_key,
+};
+
+pub(in crate::gui) struct PathResolutionRefreshInput {
+    pub(in crate::gui) row_id: u64,
+    pub(in crate::gui) revision: u64,
+    pub(in crate::gui) scene_path: PathBuf,
+    pub(in crate::gui) scene_workspace_root: Option<PathBuf>,
+    pub(in crate::gui) effective_values: Vec<(usize, String)>,
+}
+
+pub(in crate::gui) struct PathResolutionRefreshOutput {
+    pub(in crate::gui) row_id: u64,
+    pub(in crate::gui) revision: u64,
+    pub(in crate::gui) scene_workspace_root: Option<PathBuf>,
+    pub(in crate::gui) path_resolution_cache: BTreeMap<usize, PathResolutionCacheEntry>,
+    pub(in crate::gui) missing_path_count_cache: Option<usize>,
+}
+
+pub(in crate::gui) fn resolve_path_resolution_refresh_input(
+    input: PathResolutionRefreshInput,
+    resolver: &mut SceneResourceResolver,
+) -> PathResolutionRefreshOutput {
+    let scene_workspace_root = input
+        .scene_workspace_root
+        .or_else(|| resolver.find_scene_workspace_root(&input.scene_path));
+    let context =
+        ScenePathResolutionContext::for_scene(&input.scene_path, scene_workspace_root.as_ref());
+    let resolutions = resolver.resolve_scene_path_values(
+        input
+            .effective_values
+            .iter()
+            .map(|(_, effective_value)| effective_value.as_str()),
+        &context,
+    );
+    let path_resolution_cache = input
+        .effective_values
+        .into_iter()
+        .zip(resolutions)
+        .map(|((entry_index, effective_value), resolution)| {
+            (
+                entry_index,
+                PathResolutionCacheEntry {
+                    effective_value,
+                    resolution,
+                },
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    let missing_path_count_cache = Some(
+        path_resolution_cache
+            .values()
+            .filter(|entry| matches!(entry.resolution.status, ScenePathResolutionStatus::Missing))
+            .count(),
+    );
+
+    PathResolutionRefreshOutput {
+        row_id: input.row_id,
+        revision: input.revision,
+        scene_workspace_root,
+        path_resolution_cache,
+        missing_path_count_cache,
+    }
+}
+
+pub(in crate::gui) fn find_missing_path_file_hits(
+    root: &Path,
+    wanted_file_names: &BTreeSet<String>,
+    state: &PersistedState,
+) -> BTreeMap<String, PathBuf> {
+    if wanted_file_names.is_empty() || !root.is_dir() {
+        return BTreeMap::new();
+    }
+
+    let wanted = wanted_file_names
+        .iter()
+        .map(|name| (path_search_hit_key(name), name.clone()))
+        .collect::<BTreeMap<_, _>>();
+    let mut hits = BTreeMap::new();
+    let mut visited_dirs = BTreeSet::new();
+    let mut queue = VecDeque::from([(root.to_path_buf(), 0usize)]);
+
+    while let Some((dir, depth)) = queue.pop_front() {
+        if depth > 128 {
+            continue;
+        }
+        let canonical_dir = dir.canonicalize().unwrap_or_else(|_| dir.clone());
+        if !visited_dirs.insert(canonical_dir) {
+            continue;
+        }
+
+        let Ok(read_dir) = fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut entries = read_dir.filter_map(Result::ok).collect::<Vec<_>>();
+        entries.sort_by(|a, b| {
+            a.file_name()
+                .to_string_lossy()
+                .cmp(&b.file_name().to_string_lossy())
+        });
+
+        for entry in entries {
+            let path = entry.path();
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+
+            if file_type.is_file() {
+                let Some(file_name) = path.file_name().and_then(|value| value.to_str()) else {
+                    continue;
+                };
+                let key = path_search_hit_key(file_name);
+                if wanted.contains_key(&key) {
+                    hits.entry(key).or_insert(path);
+                    if hits.len() == wanted.len() {
+                        return hits;
+                    }
+                }
+                continue;
+            }
+
+            if file_type.is_dir() || path.is_dir() {
+                if should_ignore_workspace_directory(&path, state) {
+                    continue;
+                }
+                queue.push_back((path, depth + 1));
+            }
+        }
+    }
+
+    hits
+}
+
+pub(in crate::gui) fn collect_target_files(
+    plans: &[PathCollectPlan],
+) -> Result<PathCollectResult, String> {
+    let mut by_destination = BTreeMap::<PathBuf, BTreeSet<PathBuf>>::new();
+    for plan in plans {
+        by_destination
+            .entry(plan.destination_path.clone())
+            .or_default()
+            .insert(plan.source_path.clone());
+    }
+
+    let mut copied = 0usize;
+    let mut reused = 0usize;
+    for (destination_path, source_paths) in by_destination {
+        let Some(source_path) = source_paths.iter().next().cloned() else {
+            continue;
+        };
+        if !source_path.is_file() {
+            return Err(format!(
+                "source file is unavailable: {}",
+                source_path.display()
+            ));
+        }
+
+        let source_bytes = fs::read(&source_path)
+            .map_err(|err| format!("failed to read {}: {err}", source_path.display()))?;
+        for other_source in source_paths.iter().skip(1) {
+            if !other_source.is_file() {
+                return Err(format!(
+                    "source file is unavailable: {}",
+                    other_source.display()
+                ));
+            }
+            let other_bytes = fs::read(other_source)
+                .map_err(|err| format!("failed to read {}: {err}", other_source.display()))?;
+            if other_bytes != source_bytes {
+                return Err(format!(
+                    "multiple source files map to {} with different contents",
+                    destination_path.display()
+                ));
+            }
+        }
+
+        if source_path == destination_path {
+            reused += 1;
+            continue;
+        }
+
+        if destination_path.exists() {
+            let destination_bytes = fs::read(&destination_path)
+                .map_err(|err| format!("failed to read {}: {err}", destination_path.display()))?;
+            if destination_bytes != source_bytes {
+                return Err(format!(
+                    "destination already exists with different contents: {}",
+                    destination_path.display()
+                ));
+            }
+            reused += 1;
+            continue;
+        }
+
+        if let Some(parent) = destination_path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|err| format!("failed to create {}: {err}", parent.display()))?;
+        }
+        fs::copy(&source_path, &destination_path).map_err(|err| {
+            format!(
+                "failed to copy {} to {}: {err}",
+                source_path.display(),
+                destination_path.display()
+            )
+        })?;
+        copied += 1;
+    }
+
+    Ok(PathCollectResult { copied, reused })
+}

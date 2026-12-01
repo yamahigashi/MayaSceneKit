@@ -1,8 +1,4 @@
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fs,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 use maya_scene_kit_observe::scene::path_relative_to_root;
 
@@ -90,84 +86,6 @@ pub(in crate::gui) fn path_collect_destination_supports_rewrite_mode(
             path_relative_to_root(destination_folder, workspace_root).is_some()
         }
     }
-}
-
-pub(in crate::gui) fn collect_target_files(
-    plans: &[PathCollectPlan],
-) -> Result<PathCollectResult, String> {
-    let mut by_destination = BTreeMap::<PathBuf, BTreeSet<PathBuf>>::new();
-    for plan in plans {
-        by_destination
-            .entry(plan.destination_path.clone())
-            .or_default()
-            .insert(plan.source_path.clone());
-    }
-
-    let mut copied = 0usize;
-    let mut reused = 0usize;
-    for (destination_path, source_paths) in by_destination {
-        let Some(source_path) = source_paths.iter().next().cloned() else {
-            continue;
-        };
-        if !source_path.is_file() {
-            return Err(format!(
-                "source file is unavailable: {}",
-                source_path.display()
-            ));
-        }
-
-        let source_bytes = fs::read(&source_path)
-            .map_err(|err| format!("failed to read {}: {err}", source_path.display()))?;
-        for other_source in source_paths.iter().skip(1) {
-            if !other_source.is_file() {
-                return Err(format!(
-                    "source file is unavailable: {}",
-                    other_source.display()
-                ));
-            }
-            let other_bytes = fs::read(other_source)
-                .map_err(|err| format!("failed to read {}: {err}", other_source.display()))?;
-            if other_bytes != source_bytes {
-                return Err(format!(
-                    "multiple source files map to {} with different contents",
-                    destination_path.display()
-                ));
-            }
-        }
-
-        if source_path == destination_path {
-            reused += 1;
-            continue;
-        }
-
-        if destination_path.exists() {
-            let destination_bytes = fs::read(&destination_path)
-                .map_err(|err| format!("failed to read {}: {err}", destination_path.display()))?;
-            if destination_bytes != source_bytes {
-                return Err(format!(
-                    "destination already exists with different contents: {}",
-                    destination_path.display()
-                ));
-            }
-            reused += 1;
-            continue;
-        }
-
-        if let Some(parent) = destination_path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|err| format!("failed to create {}: {err}", parent.display()))?;
-        }
-        fs::copy(&source_path, &destination_path).map_err(|err| {
-            format!(
-                "failed to copy {} to {}: {err}",
-                source_path.display(),
-                destination_path.display()
-            )
-        })?;
-        copied += 1;
-    }
-
-    Ok(PathCollectResult { copied, reused })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

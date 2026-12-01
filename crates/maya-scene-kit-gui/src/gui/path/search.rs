@@ -1,6 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
-    fs,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -9,6 +8,7 @@ use maya_scene_kit_observe::scene::scene_path_literal_style;
 
 use super::{
     super::*,
+    background::find_missing_path_file_hits,
     helpers::{
         effective_path_value_for_entry, missing_path_entry_file_name,
         path_value_edit_supported_for_entry, shared_workspace_root_for_targets,
@@ -27,74 +27,6 @@ pub(in crate::gui) struct MissingPathSearchTarget {
 
 pub(in crate::gui) fn path_search_hit_key(file_name: &str) -> String {
     file_name.to_ascii_lowercase()
-}
-
-pub(in crate::gui) fn find_missing_path_file_hits(
-    root: &Path,
-    wanted_file_names: &BTreeSet<String>,
-    state: &PersistedState,
-) -> BTreeMap<String, PathBuf> {
-    if wanted_file_names.is_empty() || !root.is_dir() {
-        return BTreeMap::new();
-    }
-
-    let wanted = wanted_file_names
-        .iter()
-        .map(|name| (path_search_hit_key(name), name.clone()))
-        .collect::<BTreeMap<_, _>>();
-    let mut hits = BTreeMap::new();
-    let mut visited_dirs = BTreeSet::new();
-    let mut queue = VecDeque::from([(root.to_path_buf(), 0usize)]);
-
-    while let Some((dir, depth)) = queue.pop_front() {
-        if depth > 128 {
-            continue;
-        }
-        let canonical_dir = dir.canonicalize().unwrap_or_else(|_| dir.clone());
-        if !visited_dirs.insert(canonical_dir) {
-            continue;
-        }
-
-        let Ok(read_dir) = fs::read_dir(&dir) else {
-            continue;
-        };
-        let mut entries = read_dir.filter_map(Result::ok).collect::<Vec<_>>();
-        entries.sort_by(|a, b| {
-            a.file_name()
-                .to_string_lossy()
-                .cmp(&b.file_name().to_string_lossy())
-        });
-
-        for entry in entries {
-            let path = entry.path();
-            let Ok(file_type) = entry.file_type() else {
-                continue;
-            };
-
-            if file_type.is_file() {
-                let Some(file_name) = path.file_name().and_then(|value| value.to_str()) else {
-                    continue;
-                };
-                let key = path_search_hit_key(file_name);
-                if wanted.contains_key(&key) {
-                    hits.entry(key).or_insert(path);
-                    if hits.len() == wanted.len() {
-                        return hits;
-                    }
-                }
-                continue;
-            }
-
-            if file_type.is_dir() || path.is_dir() {
-                if should_ignore_workspace_directory(&path, state) {
-                    continue;
-                }
-                queue.push_back((path, depth + 1));
-            }
-        }
-    }
-
-    hits
 }
 
 impl GuiShell {

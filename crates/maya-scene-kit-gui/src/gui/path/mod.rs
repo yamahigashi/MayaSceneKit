@@ -3,6 +3,7 @@ use maya_scene_kit_observe::scene::scene_path_literal_style;
 
 use super::*;
 
+pub(super) mod background;
 mod clipboard;
 mod collect;
 mod collect_dialog;
@@ -10,11 +11,14 @@ mod helpers;
 mod search;
 mod table_state;
 
+pub(super) use background::collect_target_files;
+#[cfg(test)]
+pub(super) use background::find_missing_path_file_hits;
 pub(super) use clipboard::*;
 pub(super) use collect::*;
 pub(super) use helpers::*;
 #[cfg(test)]
-pub(super) use search::{find_missing_path_file_hits, path_search_hit_key};
+pub(super) use search::path_search_hit_key;
 
 impl GuiShell {
     pub(super) fn current_path_value(&self, row: &SceneRow, entry_index: usize) -> Option<String> {

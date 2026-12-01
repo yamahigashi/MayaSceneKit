@@ -1,6 +1,9 @@
 use std::ops::Range;
 
-use super::*;
+use super::{
+    path::background::{PathResolutionRefreshInput, resolve_path_resolution_refresh_input},
+    *,
+};
 
 pub(super) const FILE_LIST_MEMBERSHIP_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 const AUTO_ANALYZE_VISIBLE_REFRESH_DEBOUNCE: Duration = Duration::from_millis(33);
@@ -8,68 +11,6 @@ const AUTO_ANALYZE_FULL_REFRESH_DEBOUNCE: Duration = Duration::from_millis(1500)
 const AUTO_ANALYZE_PROGRESS_NOTIFY_INTERVAL: usize = 32;
 const PATH_RESOLUTION_REFRESH_DEBOUNCE: Duration = Duration::from_millis(33);
 const PATH_RESOLUTION_BACKLOG_BATCH_SIZE: usize = 64;
-
-struct PathResolutionRefreshInput {
-    row_id: u64,
-    revision: u64,
-    scene_path: PathBuf,
-    scene_workspace_root: Option<PathBuf>,
-    effective_values: Vec<(usize, String)>,
-}
-
-struct PathResolutionRefreshOutput {
-    row_id: u64,
-    revision: u64,
-    scene_workspace_root: Option<PathBuf>,
-    path_resolution_cache: BTreeMap<usize, PathResolutionCacheEntry>,
-    missing_path_count_cache: Option<usize>,
-}
-
-fn resolve_path_resolution_refresh_input(
-    input: PathResolutionRefreshInput,
-    resolver: &mut SceneResourceResolver,
-) -> PathResolutionRefreshOutput {
-    let scene_workspace_root = input
-        .scene_workspace_root
-        .or_else(|| resolver.find_scene_workspace_root(&input.scene_path));
-    let context =
-        ScenePathResolutionContext::for_scene(&input.scene_path, scene_workspace_root.as_ref());
-    let resolutions = resolver.resolve_scene_path_values(
-        input
-            .effective_values
-            .iter()
-            .map(|(_, effective_value)| effective_value.as_str()),
-        &context,
-    );
-    let path_resolution_cache = input
-        .effective_values
-        .into_iter()
-        .zip(resolutions)
-        .map(|((entry_index, effective_value), resolution)| {
-            (
-                entry_index,
-                PathResolutionCacheEntry {
-                    effective_value,
-                    resolution,
-                },
-            )
-        })
-        .collect::<BTreeMap<_, _>>();
-    let missing_path_count_cache = Some(
-        path_resolution_cache
-            .values()
-            .filter(|entry| matches!(entry.resolution.status, ScenePathResolutionStatus::Missing))
-            .count(),
-    );
-
-    PathResolutionRefreshOutput {
-        row_id: input.row_id,
-        revision: input.revision,
-        scene_workspace_root,
-        path_resolution_cache,
-        missing_path_count_cache,
-    }
-}
 
 impl GuiShell {
     pub(super) fn invalidate_file_list_membership_refresh(&mut self) {
