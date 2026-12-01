@@ -399,9 +399,16 @@ struct AutoAnalyzeRefreshState {
 struct PathResolutionRefreshState {
     debounce_generation: u64,
     debounce_pending: bool,
-    in_flight: bool,
+    lanes: BTreeMap<path::background::PathTaskKind, PathResolutionLane>,
     pending_priority_row_ids: BTreeSet<u64>,
     pending_backlog_row_ids: BTreeSet<u64>,
+}
+
+#[derive(Debug, Default)]
+struct PathResolutionLane {
+    running: bool,
+    priority: BTreeSet<u64>,
+    backlog: BTreeSet<u64>,
 }
 
 #[derive(Debug, Default)]
@@ -1475,13 +1482,27 @@ impl SceneRow {
         });
     }
 
-    fn set_path_resolution_state(
-        &mut self,
-        scene_workspace_root: Option<PathBuf>,
-        path_resolution_cache: BTreeMap<usize, PathResolutionCacheEntry>,
-    ) {
-        self.scene_workspace_root = scene_workspace_root;
-        self.path_resolution_cache = path_resolution_cache;
+    fn merge_path_portion(&mut self, output: path::background::PathResolutionRefreshOutput) {
+        if self.path_resolution_revision != output.revision {
+            return;
+        }
+        if self.scene_workspace_root != output.scene_workspace_root {
+            self.scene_workspace_root = output.scene_workspace_root;
+            self.invalidate_path_resolution_state();
+            return;
+        }
+        for (index, answer) in output.path_resolution_cache {
+            if self
+                .display_paths_report()
+                .and_then(|report| report.entries.get(index))
+                .is_some_and(|entry| {
+                    self.staged.overrides().get(&index).unwrap_or(&entry.value)
+                        == &answer.effective_value
+                })
+            {
+                self.path_resolution_cache.insert(index, answer);
+            }
+        }
         self.refresh_missing_path_count_cache();
     }
 
@@ -1613,11 +1634,10 @@ impl SceneRow {
     }
 
     fn needs_path_resolution_refresh(&self) -> bool {
-        self.display_paths_report().is_some()
-            && (self.missing_path_count_cache.is_none()
-                || self
-                    .display_paths_report()
-                    .is_some_and(|report| self.path_resolution_cache.len() != report.entries.len()))
+        self.display_paths_report().is_some_and(|report| {
+            (0..report.entries.len())
+                .any(|index| matches!(self.path_entry_state(index), PathEntryState::Pending))
+        })
     }
 
     fn scene_edits_are_staged(&self) -> bool {

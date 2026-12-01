@@ -16695,3 +16695,133 @@ fn preview_only_path_row_never_shows_checking() {
     assert!(model.rows[0].preview_only);
     assert!(!model.rows[0].checking());
 }
+
+#[gpui::test]
+fn path_portions_progress_independently(cx: &mut TestAppContext) {
+    use super::{
+        PathEntryState,
+        path::background::{PathTaskKind, RESOLVED_ENTRIES, hold_path_task},
+    };
+    let (shell, visual_cx) = open_test_shell(cx);
+    let dir = tempdir().expect("temporary directory");
+    let scene = dir.path().join("Example.ma");
+    let mut row = example_path_row(
+        &scene,
+        &[
+            Path::new("Example.tx"),
+            Path::new("Sample.tx"),
+            Path::new("TestAsset.tx"),
+        ],
+    );
+    // A hostless UNC spelling exercises routing without addressing a network host.
+    row.staged = Staged::Replace {
+        source: None,
+        overrides: BTreeMap::from([(2, "//".into())]),
+        preview: None,
+        artifact: None,
+    };
+    let search_ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let release_search = hold_path_task(PathTaskKind::SearchWalk);
+    super::path::background::spawn_path_background(
+        &visual_cx.executor(),
+        PathTaskKind::SearchWalk,
+        {
+            let search_ran = search_ran.clone();
+            move || search_ran.store(true, std::sync::atomic::Ordering::SeqCst)
+        },
+    )
+    .detach();
+    visual_cx.run_until_parked();
+    assert!(!search_ran.load(std::sync::atomic::Ordering::SeqCst));
+    release_search();
+    visual_cx.run_until_parked();
+    assert!(search_ran.load(std::sync::atomic::Ordering::SeqCst));
+    let release_unc = hold_path_task(PathTaskKind::ResolveUnc);
+    RESOLVED_ENTRIES.set(0);
+    shell.update_in(visual_cx, |shell, window, cx| {
+        shell.rows = vec![row];
+        shell.state.active_tab = ResultTab::Paths;
+        shell.schedule_selected_path_resolution_refresh(window, cx);
+    });
+    visual_cx.run_until_parked();
+    visual_cx
+        .executor()
+        .advance_clock(Duration::from_millis(50));
+    visual_cx.run_until_parked();
+    let release_fast = hold_path_task(PathTaskKind::ResolveFast);
+    shell.update_in(visual_cx, |shell, window, cx| {
+        let row = &mut shell.rows[0];
+        assert!(matches!(row.path_entry_state(0), PathEntryState::Known(_)));
+        assert!(matches!(row.path_entry_state(1), PathEntryState::Known(_)));
+        assert!(matches!(row.path_entry_state(2), PathEntryState::Pending));
+        assert_eq!(row.missing_path_count(), None);
+        assert_eq!(RESOLVED_ENTRIES.get(), 2);
+        let Staged::Replace { overrides, .. } = &mut row.staged else {
+            unreachable!()
+        };
+        overrides.insert(0, "SampleA.tx".into());
+        shell.schedule_selected_path_resolution_refresh(window, cx);
+    });
+    visual_cx.run_until_parked();
+    visual_cx
+        .executor()
+        .advance_clock(Duration::from_millis(50));
+    visual_cx.run_until_parked();
+    shell.update_in(visual_cx, |shell, _, _| {
+        let Staged::Replace { overrides, .. } = &mut shell.rows[0].staged else {
+            unreachable!()
+        };
+        overrides.insert(0, "SampleB.tx".into());
+    });
+    release_fast();
+    let release_latest = hold_path_task(PathTaskKind::ResolveFast);
+    visual_cx.run_until_parked();
+    shell.update_in(visual_cx, |shell, _, _| {
+        let row = &shell.rows[0];
+        assert!(matches!(row.path_entry_state(0), PathEntryState::Pending));
+        assert_eq!(row.path_resolution_cache[&0].effective_value, "Example.tx");
+    });
+    release_latest();
+    visual_cx.run_until_parked();
+    shell.update_in(visual_cx, |shell, _, _| {
+        let row = &shell.rows[0];
+        assert!(matches!(row.path_entry_state(0), PathEntryState::Known(answer) if answer.effective_value == "SampleB.tx"));
+        assert!(matches!(row.path_entry_state(2), PathEntryState::Pending));
+        assert_eq!(RESOLVED_ENTRIES.get(), 4);
+    });
+    release_unc();
+    visual_cx.run_until_parked();
+    shell.update_in(visual_cx, |shell, _, _| {
+        let row = &shell.rows[0];
+        assert!(matches!(row.path_entry_state(2), PathEntryState::Known(_)));
+        let unc_missing = row.path_resolution_cache[&2].resolution.status
+            == super::ScenePathResolutionStatus::Missing;
+        assert_eq!(row.missing_path_count(), Some(2 + usize::from(unc_missing)));
+        assert_eq!(RESOLVED_ENTRIES.get(), 5);
+    });
+}
+
+#[test]
+fn path_portion_root_change_discards_old_answers() {
+    use super::{PathEntryState, path::background::resolve_path_resolution_refresh_input};
+    let dir = tempdir().expect("temporary directory");
+    let scene = dir.path().join("Example.ma");
+    let mut row = example_path_row(&scene, &[Path::new("Sample.tx")]);
+    let resolve = |row: &SceneRow| {
+        resolve_path_resolution_refresh_input(
+            row.path_resolution_input().expect("paths"),
+            &mut super::SceneResourceResolver::new(),
+        )
+    };
+    let late = resolve(&row);
+    row.refresh_path_resolution_cache();
+    fs::write(dir.path().join("workspace.mel"), "").expect("workspace marker");
+    row.merge_path_portion(resolve(&row));
+    assert_eq!(row.scene_workspace_root.as_deref(), Some(dir.path()));
+    assert!(matches!(row.path_entry_state(0), PathEntryState::Pending));
+    row.merge_path_portion(late);
+    assert_eq!(row.scene_workspace_root.as_deref(), Some(dir.path()));
+    assert!(matches!(row.path_entry_state(0), PathEntryState::Pending));
+    row.merge_path_portion(resolve(&row));
+    assert!(matches!(row.path_entry_state(0), PathEntryState::Known(_)));
+}

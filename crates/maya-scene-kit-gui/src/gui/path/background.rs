@@ -10,6 +10,74 @@ use super::{
     search::path_search_hit_key,
 };
 
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(in crate::gui) enum PathTaskKind {
+    ResolveFast,
+    ResolveUnc,
+    SearchWalk,
+}
+
+pub(in crate::gui) fn resolution_lane(value: &str) -> PathTaskKind {
+    if value.starts_with("//") || value.starts_with(r"\\") {
+        PathTaskKind::ResolveUnc
+    } else {
+        PathTaskKind::ResolveFast
+    }
+}
+
+#[cfg(test)]
+type Gate = std::sync::Arc<std::sync::Mutex<(bool, Vec<std::task::Waker>)>>;
+
+#[cfg(test)]
+thread_local! {
+    static GATES: std::cell::RefCell<BTreeMap<PathTaskKind, Gate>> = Default::default();
+    pub(in crate::gui) static RESOLVED_ENTRIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(in crate::gui) fn hold_path_task(kind: PathTaskKind) -> impl FnOnce() {
+    let gate = Gate::default();
+    GATES.with_borrow_mut(|gates| assert!(gates.insert(kind, gate.clone()).is_none()));
+    move || {
+        GATES.with_borrow_mut(|gates| gates.remove(&kind));
+        let mut state = gate.lock().unwrap();
+        state.0 = true;
+        for waker in state.1.drain(..) {
+            waker.wake();
+        }
+    }
+}
+
+pub(in crate::gui) fn spawn_path_background<T: Send + 'static>(
+    executor: &gpui::BackgroundExecutor,
+    _kind: PathTaskKind,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> gpui::Task<T> {
+    #[cfg(test)]
+    let gate = GATES.with_borrow(|gates| gates.get(&_kind).cloned());
+    #[cfg(test)]
+    let dispatcher = executor.clone();
+    executor.spawn(async move {
+        #[cfg(test)]
+        {
+            if let Some(gate) = gate {
+                std::future::poll_fn(|cx| {
+                    let mut state = gate.lock().unwrap();
+                    if state.0 {
+                        std::task::Poll::Ready(())
+                    } else {
+                        state.1.push(cx.waker().clone());
+                        std::task::Poll::Pending
+                    }
+                })
+                .await;
+            }
+            assert!(!dispatcher.is_main_thread());
+        }
+        work()
+    })
+}
+
 pub(in crate::gui) struct PathResolutionRefreshInput {
     pub(in crate::gui) row_id: u64,
     pub(in crate::gui) revision: u64,
@@ -29,9 +97,9 @@ pub(in crate::gui) fn resolve_path_resolution_refresh_input(
     input: PathResolutionRefreshInput,
     resolver: &mut SceneResourceResolver,
 ) -> PathResolutionRefreshOutput {
-    let scene_workspace_root = input
-        .scene_workspace_root
-        .or_else(|| resolver.find_scene_workspace_root(&input.scene_path));
+    #[cfg(test)]
+    RESOLVED_ENTRIES.with(|count| count.set(count.get() + input.effective_values.len()));
+    let scene_workspace_root = resolver.find_scene_workspace_root(&input.scene_path);
     let path_resolution_cache = resolve_path_cache_entries(
         &input.scene_path,
         scene_workspace_root.as_deref(),

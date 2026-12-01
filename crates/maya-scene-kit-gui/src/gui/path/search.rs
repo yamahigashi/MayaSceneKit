@@ -8,7 +8,7 @@ use maya_scene_kit_observe::scene::scene_path_literal_style;
 
 use super::{
     super::*,
-    background::find_missing_path_file_hits,
+    background::{PathTaskKind, find_missing_path_file_hits, spawn_path_background},
     helpers::{
         effective_path_value_for_entry, missing_path_entry_file_name,
         path_value_edit_supported_for_entry, shared_workspace_root_for_targets,
@@ -110,10 +110,10 @@ impl GuiShell {
                                 .map(|target| target.file_name.clone())
                                 .collect::<BTreeSet<_>>();
                             let started_at = Instant::now();
-                            let hits = executor
-                                .spawn({
+                            let hits =
+                                spawn_path_background(&executor, PathTaskKind::SearchWalk, {
                                     let selected_folder = selected_folder.clone();
-                                    async move {
+                                    move || {
                                         find_missing_path_file_hits(
                                             &selected_folder,
                                             &wanted,

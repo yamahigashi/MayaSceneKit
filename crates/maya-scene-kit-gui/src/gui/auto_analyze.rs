@@ -1,13 +1,18 @@
 use std::ops::Range;
 
-use super::{path::background::resolve_path_resolution_refresh_input, *};
+use super::{
+    path::background::{
+        PathResolutionRefreshInput, PathTaskKind, resolution_lane,
+        resolve_path_resolution_refresh_input, spawn_path_background,
+    },
+    *,
+};
 
 pub(super) const FILE_LIST_MEMBERSHIP_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 const AUTO_ANALYZE_VISIBLE_REFRESH_DEBOUNCE: Duration = Duration::from_millis(33);
 const AUTO_ANALYZE_FULL_REFRESH_DEBOUNCE: Duration = Duration::from_millis(1500);
 const AUTO_ANALYZE_PROGRESS_NOTIFY_INTERVAL: usize = 32;
 const PATH_RESOLUTION_REFRESH_DEBOUNCE: Duration = Duration::from_millis(33);
-const PATH_RESOLUTION_BACKLOG_BATCH_SIZE: usize = 64;
 
 impl GuiShell {
     pub(super) fn invalidate_file_list_membership_refresh(&mut self) {
@@ -589,178 +594,168 @@ impl GuiShell {
         self.schedule_path_resolution_refresh(window, cx);
     }
 
-    fn take_path_resolution_refresh_row_ids(&mut self) -> Vec<u64> {
-        if !self
-            .path_resolution_refresh_state
-            .pending_priority_row_ids
-            .is_empty()
-        {
-            return std::mem::take(
-                &mut self.path_resolution_refresh_state.pending_priority_row_ids,
-            )
-            .into_iter()
-            .collect();
-        }
-
-        let row_ids = self
-            .path_resolution_refresh_state
-            .pending_backlog_row_ids
-            .iter()
-            .take(PATH_RESOLUTION_BACKLOG_BATCH_SIZE)
-            .copied()
-            .collect::<Vec<_>>();
-        for row_id in &row_ids {
-            self.path_resolution_refresh_state
-                .pending_backlog_row_ids
-                .remove(row_id);
-        }
-        row_ids
-    }
-
     fn schedule_path_resolution_refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.path_resolution_refresh_state.in_flight {
-            return;
-        }
-        self.path_resolution_refresh_state.debounce_generation = self
-            .path_resolution_refresh_state
-            .debounce_generation
-            .wrapping_add(1);
-        let generation = self.path_resolution_refresh_state.debounce_generation;
+        let state = &mut self.path_resolution_refresh_state;
+        state.debounce_generation = state.debounce_generation.wrapping_add(1);
+        let generation = state.debounce_generation;
         if self.path_resolution_refresh_state.debounce_pending {
             return;
         }
         self.path_resolution_refresh_state.debounce_pending = true;
         let view = cx.entity();
-
         window
             .spawn(cx, move |cx: &mut AsyncWindowContext| {
                 let executor = cx.background_executor().clone();
                 let mut async_cx = cx.clone();
                 async move {
                     executor.timer(PATH_RESOLUTION_REFRESH_DEBOUNCE).await;
-                    let inputs = async_cx
-                        .update_window_entity(
-                            &view,
-                            |shell: &mut GuiShell,
-                             window: &mut Window,
-                             cx: &mut Context<GuiShell>| {
-                                if shell.path_resolution_refresh_state.debounce_generation
-                                    != generation
-                                {
-                                    shell.path_resolution_refresh_state.debounce_pending = false;
-                                    if !shell
-                                        .path_resolution_refresh_state
-                                        .pending_priority_row_ids
-                                        .is_empty()
-                                        || !shell
-                                            .path_resolution_refresh_state
-                                            .pending_backlog_row_ids
-                                            .is_empty()
-                                    {
-                                        shell.schedule_path_resolution_refresh(window, cx);
-                                    }
-                                    return None;
-                                }
-                                shell.path_resolution_refresh_state.debounce_pending = false;
-                                if shell.path_resolution_refresh_state.in_flight {
-                                    return None;
-                                }
-                                let row_ids = shell.take_path_resolution_refresh_row_ids();
-                                let mut inputs = Vec::new();
-                                for row_id in row_ids {
-                                    let Some(index) = shell.index_of_row_id(row_id) else {
-                                        continue;
-                                    };
-                                    let row = &shell.rows[index];
-                                    if row.needs_path_resolution_refresh()
-                                        && let Some(input) = row.path_resolution_input()
-                                    {
-                                        inputs.push(input);
-                                    }
-                                }
-                                if inputs.is_empty() {
-                                    return None;
-                                }
-                                shell.path_resolution_refresh_state.in_flight = true;
-                                Some(inputs)
-                            },
-                        )
-                        .ok()
-                        .flatten();
+                    let _ = async_cx.update_window_entity(&view, |shell, window, cx| {
+                        let state = &mut shell.path_resolution_refresh_state;
+                        state.debounce_pending = false;
+                        if state.debounce_generation != generation {
+                            shell.schedule_path_resolution_refresh(window, cx);
+                            return;
+                        }
+                        let priority = std::mem::take(&mut state.pending_priority_row_ids);
+                        let backlog = std::mem::take(&mut state.pending_backlog_row_ids);
+                        for kind in [PathTaskKind::ResolveFast, PathTaskKind::ResolveUnc] {
+                            let lane = shell
+                                .path_resolution_refresh_state
+                                .lanes
+                                .entry(kind)
+                                .or_default();
+                            lane.priority.extend(&priority);
+                            lane.backlog.extend(&backlog);
+                            shell.start_resolution_lane(kind, window, cx);
+                        }
+                    });
+                }
+            })
+            .detach();
+    }
 
-                    let Some(inputs) = inputs else {
-                        return;
-                    };
+    fn next_path_portion(&mut self, kind: PathTaskKind) -> Option<PathResolutionRefreshInput> {
+        let lane = self
+            .path_resolution_refresh_state
+            .lanes
+            .get_mut(&kind)
+            .expect("scheduled lane");
+        while let Some(id) = lane
+            .priority
+            .pop_first()
+            .or_else(|| lane.backlog.pop_first())
+        {
+            let Some(row) = self.rows.iter().find(|row| row.id == id) else {
+                continue;
+            };
+            let Some(report) = row.display_paths_report() else {
+                continue;
+            };
+            let limit = if kind == PathTaskKind::ResolveUnc {
+                1
+            } else {
+                usize::MAX
+            };
+            let effective_values = report
+                .entries
+                .iter()
+                .enumerate()
+                .filter_map(|(index, entry)| {
+                    let value = row.staged.overrides().get(&index).unwrap_or(&entry.value);
+                    (resolution_lane(value) == kind
+                        && matches!(row.path_entry_state(index), PathEntryState::Pending))
+                    .then(|| (index, value.clone()))
+                })
+                .take(limit)
+                .collect::<Vec<_>>();
+            if !effective_values.is_empty() {
+                return Some(PathResolutionRefreshInput {
+                    row_id: id,
+                    revision: row.path_resolution_revision,
+                    scene_path: row.path.clone(),
+                    scene_workspace_root: row.scene_workspace_root.clone(),
+                    effective_values,
+                });
+            }
+        }
+        lane.running = false;
+        None
+    }
 
-                    let results = executor
-                        .spawn(async move {
-                            let mut resolver = SceneResourceResolver::new();
-                            inputs
-                                .into_iter()
-                                .map(|input| {
-                                    resolve_path_resolution_refresh_input(input, &mut resolver)
-                                })
-                                .collect::<Vec<_>>()
+    fn start_resolution_lane(
+        &mut self,
+        kind: PathTaskKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let lane = self
+            .path_resolution_refresh_state
+            .lanes
+            .entry(kind)
+            .or_default();
+        if lane.running {
+            return;
+        }
+        lane.running = true;
+        let view = cx.entity();
+        window
+            .spawn(cx, move |cx: &mut AsyncWindowContext| {
+                let executor = cx.background_executor().clone();
+                let mut async_cx = cx.clone();
+                async move {
+                    while let Ok(Some(input)) = async_cx
+                        .update_window_entity(&view, |shell, _, _| shell.next_path_portion(kind))
+                    {
+                        let result = spawn_path_background(&executor, kind, move || {
+                            resolve_path_resolution_refresh_input(
+                                input,
+                                &mut SceneResourceResolver::new(),
+                            )
                         })
                         .await;
-
-                    let _ = async_cx.update_window_entity(
-                        &view,
-                        move |shell: &mut GuiShell,
-                              window: &mut Window,
-                              cx: &mut Context<GuiShell>| {
-                            let mut patched_visible = BTreeSet::new();
-                            let mut refresh_paths = false;
-                            let mut membership_changed = false;
-                            shell.path_resolution_refresh_state.in_flight = false;
-                            for result in results {
-                                let Some(index) = shell.index_of_row_id(result.row_id) else {
-                                    continue;
-                                };
-                                let visible = shell.visible_position_for_row_index(index).is_some();
-                                let selected_paths_active = shell.rows[index].selected
-                                    && matches!(shell.state.active_tab, ResultTab::Paths);
-                                let row = &mut shell.rows[index];
-                                if row.path_resolution_revision != result.revision {
-                                    continue;
-                                }
-                                let old_missing = row.missing_path_count();
-                                let old_root = row.scene_workspace_root.clone();
-                                row.set_path_resolution_state(
-                                    result.scene_workspace_root,
-                                    result.path_resolution_cache,
-                                );
-                                membership_changed |= old_missing != row.missing_path_count()
-                                    || old_root != row.scene_workspace_root;
-                                if visible {
-                                    patched_visible.insert(result.row_id);
-                                }
-                                if selected_paths_active {
-                                    refresh_paths = true;
+                        let _ = async_cx.update_window_entity(&view, |shell, window, cx| {
+                            let id = result.row_id;
+                            let Some(index) = shell.index_of_row_id(id) else {
+                                return;
+                            };
+                            let visible = shell.visible_position_for_row_index(index).is_some();
+                            let row = &mut shell.rows[index];
+                            let selected =
+                                row.selected && matches!(shell.state.active_tab, ResultTab::Paths);
+                            let old_missing = row.missing_path_count();
+                            let old_root = row.scene_workspace_root.clone();
+                            row.merge_path_portion(result);
+                            let root_changed = row.scene_workspace_root != old_root;
+                            let membership_changed =
+                                root_changed || row.missing_path_count() != old_missing;
+                            if row.needs_path_resolution_refresh() {
+                                for pending_kind in
+                                    [PathTaskKind::ResolveFast, PathTaskKind::ResolveUnc]
+                                {
+                                    let lane = shell
+                                        .path_resolution_refresh_state
+                                        .lanes
+                                        .entry(pending_kind)
+                                        .or_default();
+                                    if visible || selected {
+                                        lane.priority.insert(id);
+                                    } else {
+                                        lane.backlog.insert(id);
+                                    }
+                                    shell.start_resolution_lane(pending_kind, window, cx);
                                 }
                             }
                             if membership_changed {
                                 shell.request_file_list_membership_refresh(window, cx);
                             }
-                            if !patched_visible.is_empty() {
-                                shell.patch_visible_file_rows(&patched_visible, cx);
+                            if visible {
+                                shell.patch_visible_file_rows(&BTreeSet::from([id]), cx);
                             }
-                            if refresh_paths {
+                            if selected {
                                 shell.refresh_path_table(cx);
                             }
-                            if !shell
-                                .path_resolution_refresh_state
-                                .pending_priority_row_ids
-                                .is_empty()
-                                || !shell
-                                    .path_resolution_refresh_state
-                                    .pending_backlog_row_ids
-                                    .is_empty()
-                            {
-                                shell.schedule_path_resolution_refresh(window, cx);
-                            }
-                        },
-                    );
+                        });
+                    }
                 }
             })
             .detach();
