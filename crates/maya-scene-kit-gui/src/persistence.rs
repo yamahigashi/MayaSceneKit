@@ -259,25 +259,26 @@ pub(crate) fn remove_user_allowlist_entry(
     write_user_allowlist_document(path, &document).map_err(RemoveAllowlistEntryError::Write)
 }
 
-pub fn default_state_path() -> PathBuf {
+fn user_state_folder() -> Option<PathBuf> {
     if cfg!(windows) {
         if let Some(appdata) = std::env::var_os("APPDATA") {
-            return PathBuf::from(appdata).join(APP_DIR).join(STATE_FILE);
+            return Some(PathBuf::from(appdata).join(APP_DIR));
         }
     }
 
     if let Some(config_home) = std::env::var_os("XDG_CONFIG_HOME") {
-        return PathBuf::from(config_home).join(APP_DIR).join(STATE_FILE);
+        return Some(PathBuf::from(config_home).join(APP_DIR));
     }
 
     if let Some(home) = std::env::var_os("HOME") {
-        return PathBuf::from(home)
-            .join(".config")
-            .join(APP_DIR)
-            .join(STATE_FILE);
+        return Some(PathBuf::from(home).join(".config").join(APP_DIR));
     }
 
-    PathBuf::from(STATE_FILE)
+    None
+}
+
+pub fn default_state_path() -> PathBuf {
+    user_state_folder().unwrap_or_default().join(STATE_FILE)
 }
 
 pub fn default_analysis_cache_root() -> PathBuf {
@@ -481,6 +482,7 @@ pub(crate) mod optional_path_serde {
 }
 
 pub struct LoadedSettings {
+    pub(crate) user_settings_folder: bool,
     pub state: PersistedState,
     pub recovery: Option<SettingsRecovery>,
 }
@@ -532,9 +534,19 @@ static SAVE_PROTECTION: SaveProtection = SaveProtection {
 };
 
 pub fn load_persisted_state() -> LoadedSettings {
-    load_persisted_state_at(&default_state_path())
+    load_settings_from_folders(user_state_folder().as_deref(), Path::new(""))
 }
 
+pub(crate) fn load_settings_from_folders(user: Option<&Path>, current: &Path) -> LoadedSettings {
+    recover_settings_from(
+        &user.unwrap_or(current).join(STATE_FILE),
+        user.is_some_and(Path::is_absolute),
+        &SAVE_PROTECTION,
+        || {},
+    )
+}
+
+#[cfg(test)]
 pub(crate) fn load_persisted_state_at(path: &Path) -> LoadedSettings {
     recover_settings(path, &SAVE_PROTECTION, || {})
 }
@@ -633,14 +645,25 @@ fn preserve_settings(
     unreachable!("backup suffix exhausted")
 }
 
+#[cfg(test)]
 fn recover_settings(
     path: &Path,
+    protection: &SaveProtection,
+    before_recheck: impl FnOnce(),
+) -> LoadedSettings {
+    recover_settings_from(path, path.is_absolute(), protection, before_recheck)
+}
+
+fn recover_settings_from(
+    path: &Path,
+    user_settings_folder: bool,
     protection: &SaveProtection,
     before_recheck: impl FnOnce(),
 ) -> LoadedSettings {
     let disabled = || {
         protection.disabled.store(true, Ordering::Release);
         LoadedSettings {
+            user_settings_folder,
             state: PersistedState::default(),
             recovery: Some(SettingsRecovery {
                 path: path.to_path_buf(),
@@ -663,6 +686,7 @@ fn recover_settings(
     }
     if let Ok((state, false)) = parsed {
         return LoadedSettings {
+            user_settings_folder,
             state,
             recovery: None,
         };
@@ -688,6 +712,7 @@ fn recover_settings(
                     Ok(current) => {
                         if let Ok((state, false)) = parse_settings(&current) {
                             return LoadedSettings {
+                                user_settings_folder,
                                 state,
                                 recovery: None,
                             };
@@ -698,6 +723,7 @@ fn recover_settings(
                 }
             }
             LoadedSettings {
+                user_settings_folder,
                 state,
                 recovery: Some(SettingsRecovery {
                     path: backup,
@@ -1690,6 +1716,7 @@ mod tests {
         let path = dir.path().join("gui-state.json");
         let state = PersistedState {
             extra: Default::default(),
+            path_variables: Vec::new(),
             workspace_root: Some(PathBuf::from("tests/02")),
             locale: LocalePreference::Japanese,
             audit_mode: AuditModePreference::HardenedUntrusted,

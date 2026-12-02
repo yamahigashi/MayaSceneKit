@@ -188,6 +188,7 @@ use crate::{
 fn test_state(root: &Path, search_query: &str) -> PersistedState {
     PersistedState {
         extra: Default::default(),
+        path_variables: Vec::new(),
         workspace_root: Some(root.to_path_buf()),
         locale: LocalePreference::English,
         audit_mode: AuditModePreference::StrictDefault,
@@ -17945,5 +17946,199 @@ fn variable_skip_pending_variables_and_known_nonconvertible_targets(cx: &mut Tes
         ));
         shell.convert_path_targets_to_absolute(vec![(1, 1)], window, cx);
         assert_variable_conversion_counts(shell, 0, 1);
+    });
+}
+
+#[test]
+fn path_variable_settings_round_trip() {
+    let entries = serde_json::json!([
+        {"name":"SAMPLE_ROOT","source":"fixed","value":"Example"},
+        {"name":"SAMPLE_SHOT","source":"environment"}
+    ]);
+    let state: PersistedState = serde_json::from_value(serde_json::json!({
+        "path_variables": entries, "sample_extra": true
+    }))
+    .unwrap();
+    assert_eq!(state.path_variables.len(), 2);
+    let saved = serde_json::to_value(state).unwrap();
+    assert_eq!(saved["path_variables"], entries);
+    assert_eq!(saved["sample_extra"], true);
+    assert!(
+        serde_json::to_value(PersistedState::default())
+            .unwrap()
+            .get("path_variables")
+            .is_none()
+    );
+}
+
+#[test]
+fn path_variable_duplicate_precedes_environment_read() {
+    use crate::model::PersistedPathVariable::{Environment, Fixed};
+    let entries = vec![
+        Environment {
+            name: "Sample".into(),
+        },
+        Fixed {
+            name: "SAMPLE".into(),
+            value: "Example".into(),
+        },
+    ];
+    let (table, problems) = super::auto_analyze::build_path_variables(&entries, true, |_| {
+        panic!("unexpected environment read")
+    });
+    assert_eq!(table, super::ScenePathVariables::default());
+    assert_eq!(problems.len(), 1);
+    assert_eq!(
+        problems[0],
+        super::ScenePathVariableError::DuplicateName("SAMPLE".into())
+    );
+    assert_eq!(entries.len(), 2);
+}
+
+#[gpui::test]
+fn path_variable_settings_origin_controls_worker_and_save(cx: &mut TestAppContext) {
+    let workspace = tempdir().unwrap();
+    let root = workspace.path();
+    let row = variable_test_row(root, "$SAMPLE_ROOT/Example.ma");
+    fs::write(root.join("Example.ma"), "").unwrap();
+    let entries = serde_json::json!([
+        {"name":"SAMPLE_ROOT","source":"fixed","value":root},
+        {"name":"SAMPLE_SHOT","source":"environment"}
+    ]);
+    let settings = root.join("gui-state.json");
+    fs::write(
+        &settings,
+        serde_json::to_vec(&serde_json::json!({"path_variables": entries})).unwrap(),
+    )
+    .unwrap();
+    let (shell, visual) = open_test_shell(cx);
+    shell.update_in(visual, |shell, _, _| shell.replace_rows(vec![row]));
+    for trusted in [false, true] {
+        let loaded = crate::persistence::load_settings_from_folders(trusted.then_some(root), root);
+        assert_eq!(loaded.user_settings_folder, trusted);
+        shell.update_in(visual, |shell, window, cx| {
+            shell.state.path_variables = loaded.state.path_variables;
+            let calls = std::cell::Cell::new(0);
+            shell.apply_path_variables(
+                loaded.user_settings_folder,
+                |name| {
+                    assert!(trusted);
+                    assert_eq!(name, "SAMPLE_SHOT");
+                    calls.set(calls.get() + 1);
+                    Some("SampleEnvironmentValue".into())
+                },
+                window,
+                cx,
+            );
+            assert_eq!(calls.get(), usize::from(trusted));
+            if !trusted {
+                assert_eq!(shell.path_variables, super::ScenePathVariables::default());
+                let banner = shell.startup_banner_message().unwrap();
+                assert_eq!(
+                    render_banner_message(&shell.i18n(), banner),
+                    shell.i18n().text("banner.path_variables_current_folder")
+                );
+            } else {
+                assert_eq!(shell.rows[0].missing_path_count(), None);
+                assert_eq!(
+                    shell.path_variables,
+                    super::ScenePathVariables::new([
+                        ("SAMPLE_ROOT", root.to_str().unwrap()),
+                        ("SAMPLE_SHOT", "SampleEnvironmentValue")
+                    ])
+                    .unwrap()
+                );
+            }
+            crate::persistence::save_persisted_state_to(
+                &settings,
+                &shell.state,
+                1,
+                &std::sync::Mutex::new(0),
+            )
+            .unwrap();
+            let saved = fs::read_to_string(&settings).unwrap();
+            assert!(!saved.contains("SampleEnvironmentValue"));
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&saved).unwrap()["path_variables"],
+                entries
+            );
+        });
+        visual.run_until_parked();
+        visual.executor().advance_clock(Duration::from_millis(50));
+        visual.run_until_parked();
+        shell.read_with(visual, |shell, _| {
+            let rows = unresolved_model_rows(&shell.rows, root, false);
+            assert_eq!(
+                rows[0].resolution_badge,
+                Some(if trusted {
+                    PathResolutionBadge::Exists
+                } else {
+                    PathResolutionBadge::Unresolved
+                })
+            );
+            if !trusted {
+                assert_eq!(
+                    rows[0].unresolved_reason,
+                    Some(super::ScenePathUnresolvedReason::UndefinedVariables {
+                        names: vec!["SAMPLE_ROOT".into()]
+                    })
+                );
+            }
+            assert_eq!(shell.rows[0].missing_path_count(), Some(0));
+        });
+    }
+}
+
+#[gpui::test]
+fn path_variable_change_rejects_old_result_and_resolves_new_row(cx: &mut TestAppContext) {
+    use crate::model::PersistedPathVariable::Fixed;
+    let workspace = tempdir().unwrap();
+    let root = workspace.path();
+    let mut row = variable_test_row(root, "$SAMPLE_ROOT/Example.ma");
+    row.scene_workspace_root = Some(root.to_owned());
+    fs::write(root.join("Example.ma"), "").unwrap();
+    let (shell, visual) = open_test_shell(cx);
+    shell.update_in(visual, |shell, window, cx| {
+        shell.replace_rows(vec![row]);
+        let apply = |shell: &mut GuiShell,
+                     value: &Path,
+                     window: &mut gpui::Window,
+                     cx: &mut gpui::Context<GuiShell>| {
+            shell.state.path_variables = vec![Fixed {
+                name: "SAMPLE_ROOT".into(),
+                value: value.to_str().unwrap().into(),
+            }];
+            shell.apply_path_variables(true, |_| panic!("unexpected environment read"), window, cx);
+        };
+        apply(shell, &root.join("Sample"), window, cx);
+        let mut input = shell.rows[0].path_resolution_input().unwrap();
+        input.variables = shell.path_variables.clone();
+        let old = super::path::background::resolve_path_portion(input);
+        assert_eq!(
+            old.path_resolution_cache[&0].resolution.status,
+            ScenePathResolutionStatus::Missing
+        );
+        apply(shell, root, window, cx);
+        shell.rows[0].merge_path_portion(old);
+        assert!(shell.rows[0].path_resolution_cache.is_empty());
+        let mut new_row = variable_test_row(root, "$SAMPLE_ROOT/Example.ma");
+        new_row.id = 2;
+        new_row.invalidate_path_resolution_state();
+        shell.rows.push(new_row);
+        shell.rebuild_row_id_index();
+        shell.queue_path_resolution_backlog_for_row_id(2, window, cx);
+    });
+    for _ in 0..2 {
+        visual.run_until_parked();
+        visual.executor().advance_clock(Duration::from_millis(50));
+    }
+    visual.run_until_parked();
+    shell.read_with(visual, |shell, _| {
+        for row in &shell.rows {
+            assert_eq!(
+                row.path_resolution_cache[&0].resolution.status,
+                ScenePathResolutionStatus::Exists
+            );
+        }
     });
 }

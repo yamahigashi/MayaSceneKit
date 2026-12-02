@@ -138,7 +138,16 @@ pub struct PersistedTableColumnWidth {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "source", rename_all = "snake_case")]
+pub enum PersistedPathVariable {
+    Fixed { name: String, value: String },
+    Environment { name: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersistedState {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub path_variables: Vec<PersistedPathVariable>,
     #[serde(flatten)]
     pub extra: std::collections::BTreeMap<String, serde_json::Value>,
     #[serde(default, with = "crate::persistence::optional_path_serde")]
@@ -238,6 +247,7 @@ impl Default for PersistedState {
     fn default() -> Self {
         Self {
             extra: Default::default(),
+            path_variables: Vec::new(),
             workspace_root: None,
             locale: LocalePreference::default(),
             audit_mode: AuditModePreference::default(),
@@ -449,6 +459,7 @@ mod tests {
     fn workspace_paths_falls_back_to_legacy_state() {
         let state = PersistedState {
             extra: Default::default(),
+            path_variables: Vec::new(),
             workspace_root: Some(PathBuf::from("tests/02")),
             locale: LocalePreference::Japanese,
             audit_mode: AuditModePreference::HardenedUntrusted,

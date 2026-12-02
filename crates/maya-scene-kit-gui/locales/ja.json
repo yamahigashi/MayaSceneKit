@@ -1,4 +1,11 @@
 {
+  "label.path_variable_invalid_name": "無効な名前: {name}",
+  "label.path_variable_empty_value": "{name} の値が空です",
+  "label.path_variable_nul_value": "{name} の値に NUL が含まれています",
+  "label.path_variable_nested_value": "{name} の値に変数が含まれています",
+  "label.path_variable_duplicate": "名前が重複しています: {name}",
+  "banner.path_variables_current_folder": "現在のフォルダーから設定を読み込んだため、パス変数は無効です。",
+  "banner.path_variables_invalid": "パス変数を適用できませんでした。{problems}",
   "path_skip.non_utf8": "非UTF-8データのためスキップ: {count}",
   "path_skip.non_canonical_escape": "非正規エスケープのためスキップ: {count}",
   "path_skip.unrepresentable": "置換値を表現できないためスキップ: {count}",

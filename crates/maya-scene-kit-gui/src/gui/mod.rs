@@ -54,6 +54,8 @@ use maya_scene_kit_observe::scene::{
     ObserveCacheStore,
     ObservedSceneSnapshot,
     ScenePathResolutionContext,
+    ScenePathVariableError,
+    ScenePathVariables,
     SceneToolError,
     collect_scene_paths_with_options,
     core::{SceneFormat, ValidationState},
@@ -203,11 +205,15 @@ struct PendingAllowlistRemoval {
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum StartupBannerImportance {
+    PathVariables,
     Warning,
     Error,
 }
 
 struct GuiShell {
+    path_variables: ScenePathVariables,
+    path_variable_problems: Vec<ScenePathVariableError>,
+    prior_startup_banner: Option<(StartupBannerImportance, BannerMessage)>,
     window_handle: AnyWindowHandle,
     staged_audit_dispatch_pending: bool,
     audit_allowlist: AuditAllowlist,
@@ -1485,6 +1491,7 @@ impl SceneRow {
             })
             .collect();
         Some(path::background::PathResolutionRefreshInput {
+            variables: ScenePathVariables::default(),
             row_id: self.id,
             revision: self.path_resolution_revision,
             scene_path: self.path.clone(),
@@ -1501,6 +1508,7 @@ impl SceneRow {
         self.path_resolution_cache = path::background::resolve_path_cache_entries(
             &input.scene_path,
             self.scene_workspace_root.as_deref(),
+            input.variables,
             input.effective_values,
             &mut SceneResourceResolver::new(),
         );

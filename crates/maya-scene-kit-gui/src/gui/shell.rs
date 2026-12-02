@@ -42,6 +42,12 @@ impl GuiShell {
             user_allowlist_path(&default_state_path()),
         );
         shell.apply_settings_recovery(loaded.recovery.as_ref());
+        shell.apply_path_variables(
+            loaded.user_settings_folder,
+            |name| std::env::var_os(name),
+            window,
+            cx,
+        );
         shell
     }
 
@@ -437,6 +443,9 @@ impl GuiShell {
             plugin_registry,
             status_message: None,
             startup_banner: None,
+            path_variables: ScenePathVariables::default(),
+            path_variable_problems: Vec::new(),
+            prior_startup_banner: None,
             settings_save_disabled_path: None,
             settings_save_skip_logged: false,
             max_bytes_dialog: None,

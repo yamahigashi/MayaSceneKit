@@ -1,4 +1,11 @@
 {
+  "label.path_variable_invalid_name": "Invalid name: {name}",
+  "label.path_variable_empty_value": "Empty value for {name}",
+  "label.path_variable_nul_value": "Value for {name} contains NUL",
+  "label.path_variable_nested_value": "Value for {name} contains a variable",
+  "label.path_variable_duplicate": "Duplicate name: {name}",
+  "banner.path_variables_current_folder": "Path variables are off because settings were loaded from the current folder.",
+  "banner.path_variables_invalid": "Path variables could not be applied. {problems}",
   "path_skip.non_utf8": "Skipped non-UTF-8 data: {count}",
   "path_skip.non_canonical_escape": "Skipped non-canonical escape: {count}",
   "path_skip.unrepresentable": "Skipped unrepresentable replacement: {count}",

@@ -706,6 +706,7 @@ impl GuiShell {
                 .collect::<Vec<_>>();
             if !effective_values.is_empty() {
                 return Some(PathResolutionRefreshInput {
+                    variables: self.path_variables.clone(),
                     row_id: id,
                     revision: row.path_resolution_revision,
                     scene_path: row.path.clone(),
@@ -1007,5 +1008,135 @@ impl GuiShell {
         self.auto_analyze_refresh_state.pending_full_refresh = false;
         self.auto_analyze_refresh_state.pending_completion_count = 0;
         self.refresh_file_table(cx);
+    }
+}
+
+pub(super) fn build_path_variables(
+    entries: &[crate::model::PersistedPathVariable],
+    case_insensitive: bool,
+    read: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> (ScenePathVariables, Vec<ScenePathVariableError>) {
+    use crate::model::PersistedPathVariable::{Environment, Fixed};
+
+    let mut names = BTreeSet::new();
+    let mut problems = Vec::new();
+    for entry in entries {
+        let (name, validation_value) = match entry {
+            Fixed { name, value } => (name, value.as_str()),
+            Environment { name } => (name, "."),
+        };
+        if let Err(error) = ScenePathVariables::new([(name, validation_value)]) {
+            problems.push(error);
+        }
+        let key = if case_insensitive {
+            name.to_ascii_lowercase()
+        } else {
+            name.clone()
+        };
+        if !names.insert(key) {
+            problems.push(ScenePathVariableError::DuplicateName(name.clone()));
+        }
+    }
+    if !problems.is_empty() {
+        return (ScenePathVariables::default(), problems);
+    }
+    let pairs = entries.iter().filter_map(|entry| match entry {
+        Fixed { name, value } => Some((name, value.clone())),
+        Environment { name } => {
+            let value = read(name)?.into_string().ok()?;
+            ScenePathVariables::new([(name, &value)]).ok()?;
+            Some((name, value))
+        }
+    });
+    (
+        ScenePathVariables::new(pairs).expect("validated path variables"),
+        problems,
+    )
+}
+
+impl GuiShell {
+    pub(super) fn apply_path_variables(
+        &mut self,
+        user_settings_folder: bool,
+        read: impl Fn(&str) -> Option<std::ffi::OsString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (variables, problems) = if user_settings_folder {
+            build_path_variables(&self.state.path_variables, cfg!(windows), read)
+        } else {
+            (ScenePathVariables::default(), Vec::new())
+        };
+        self.path_variable_problems = problems;
+        let notice = if !user_settings_folder {
+            Some(self.i18n().text("banner.path_variables_current_folder"))
+        } else if !self.path_variable_problems.is_empty() {
+            let i18n = self.i18n();
+            let messages = self
+                .path_variable_problems
+                .iter()
+                .map(|problem| {
+                    let (key, name) = match problem {
+                        ScenePathVariableError::InvalidName(name) => {
+                            ("label.path_variable_invalid_name", name)
+                        }
+                        ScenePathVariableError::EmptyValue(name) => {
+                            ("label.path_variable_empty_value", name)
+                        }
+                        ScenePathVariableError::NulValue(name) => {
+                            ("label.path_variable_nul_value", name)
+                        }
+                        ScenePathVariableError::NestedVariable(name) => {
+                            ("label.path_variable_nested_value", name)
+                        }
+                        ScenePathVariableError::DuplicateName(name) => {
+                            ("label.path_variable_duplicate", name)
+                        }
+                    };
+                    i18n.format(key, &[("name", name.clone())])
+                })
+                .collect::<Vec<_>>();
+            Some(i18n.format(
+                "banner.path_variables_invalid",
+                &[("problems", messages.join("\n"))],
+            ))
+        } else {
+            None
+        };
+        if matches!(
+            self.startup_banner,
+            Some((StartupBannerImportance::PathVariables, _))
+        ) {
+            self.startup_banner = self.prior_startup_banner.take();
+        } else {
+            self.prior_startup_banner = None;
+        }
+        if let Some(mut notice) = notice {
+            self.prior_startup_banner = self.startup_banner.take();
+            if let Some((_, previous)) = &self.prior_startup_banner {
+                notice = format!(
+                    "{}\n{notice}",
+                    helpers::render_banner_message(&self.i18n(), previous)
+                );
+            }
+            self.startup_banner = Some((
+                StartupBannerImportance::PathVariables,
+                BannerMessage::Raw(notice),
+            ));
+        }
+        if self.path_variables != variables {
+            self.path_variables = variables;
+            let ids = self
+                .rows
+                .iter_mut()
+                .map(|row| {
+                    row.invalidate_path_resolution_state();
+                    row.id
+                })
+                .collect::<Vec<_>>();
+            self.queue_path_resolution_backlog_for_row_ids(ids, window, cx);
+            self.request_file_list_membership_refresh(window, cx);
+            self.refresh_path_table(cx);
+        }
     }
 }

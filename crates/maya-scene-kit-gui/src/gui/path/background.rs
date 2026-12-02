@@ -88,6 +88,7 @@ pub(in crate::gui) fn spawn_path_background<T: Send + 'static>(
 }
 
 pub(in crate::gui) struct PathResolutionRefreshInput {
+    pub(in crate::gui) variables: ScenePathVariables,
     pub(in crate::gui) row_id: u64,
     pub(in crate::gui) revision: u64,
     pub(in crate::gui) scene_path: PathBuf,
@@ -117,6 +118,7 @@ pub(in crate::gui) fn resolve_path_resolution_refresh_input(
     let path_resolution_cache = resolve_path_cache_entries(
         &input.scene_path,
         scene_workspace_root.as_deref(),
+        input.variables,
         input.effective_values,
         resolver,
     );
@@ -131,10 +133,12 @@ pub(in crate::gui) fn resolve_path_resolution_refresh_input(
 pub(in crate::gui) fn resolve_path_cache_entries(
     scene_path: &Path,
     scene_workspace_root: Option<&Path>,
+    variables: ScenePathVariables,
     effective_values: Vec<(usize, String)>,
     resolver: &mut SceneResourceResolver,
 ) -> BTreeMap<usize, PathResolutionCacheEntry> {
-    let context = ScenePathResolutionContext::for_scene(scene_path, scene_workspace_root);
+    let context = ScenePathResolutionContext::for_scene(scene_path, scene_workspace_root)
+        .with_variables(variables);
     let resolutions = resolver.resolve_scene_path_values(
         effective_values.iter().map(|(_, value)| value.as_str()),
         &context,
@@ -185,6 +189,7 @@ pub(super) fn probe_dialog_directory(candidates: Vec<DialogCandidate>) -> Option
                 resolve_path_cache_entries(
                     &scene,
                     root.as_deref(),
+                    ScenePathVariables::default(),
                     vec![(index, value)],
                     &mut SceneResourceResolver::new(),
                 )

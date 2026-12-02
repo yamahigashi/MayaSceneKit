@@ -1,4 +1,11 @@
 {
+  "label.path_variable_invalid_name": "名称无效: {name}",
+  "label.path_variable_empty_value": "{name} 的值为空",
+  "label.path_variable_nul_value": "{name} 的值包含 NUL",
+  "label.path_variable_nested_value": "{name} 的值包含变量",
+  "label.path_variable_duplicate": "名称重复: {name}",
+  "banner.path_variables_current_folder": "设置来自当前文件夹，因此路径变量已禁用。",
+  "banner.path_variables_invalid": "无法应用路径变量。{problems}",
   "path_skip.non_utf8": "因非UTF-8数据跳过: {count}",
   "path_skip.non_canonical_escape": "因非规范转义跳过: {count}",
   "path_skip.unrepresentable": "因无法表示替换值跳过: {count}",
