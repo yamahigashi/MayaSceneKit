@@ -17788,3 +17788,162 @@ fn unresolved_badge_has_an_indicator() {
         .is_some()
     );
 }
+
+fn assert_variable_conversion_counts(shell: &GuiShell, staged: usize, variables: usize) {
+    let banner = super::helpers::render_banner_message(
+        &I18n::new(SupportedLocale::English),
+        shell.status_message.as_ref().expect("conversion result"),
+    );
+    assert!(
+        banner.contains(&format!(
+            "{staged} converted, {variables} skipped because they contain variables"
+        )),
+        "{banner}"
+    );
+}
+
+#[gpui::test]
+fn variable_skip_mixed_selection_preserves_effective_override(cx: &mut TestAppContext) {
+    let dir = tempdir().unwrap();
+    let mut row = example_path_row(
+        &dir.path().join("TestScene.ma"),
+        &[Path::new("Example.tx"), Path::new("Sample.tx")],
+    );
+    row.staged = Staged::Replace {
+        source: row
+            .paths_report
+            .as_ref()
+            .and_then(|report| report.source.clone()),
+        overrides: BTreeMap::from([(1, "$SAMPLE_ROOT/Sample.tx".into())]),
+        preview: None,
+        artifact: None,
+    };
+    row.refresh_path_resolution_cache();
+    let expected = absolute_override_value_for_entry(&row, 0).unwrap();
+    let (shell, visual_cx) = open_test_shell(cx);
+    shell.update_in(visual_cx, |shell, window, cx| {
+        shell.rows = vec![row];
+        shell.convert_path_targets_to_absolute(vec![(1, 0), (1, 1)], window, cx);
+        assert_eq!(shell.rows[0].staged.overrides()[&0], expected);
+        assert_eq!(
+            shell.rows[0].staged.overrides()[&1],
+            "$SAMPLE_ROOT/Sample.tx"
+        );
+        assert_variable_conversion_counts(shell, 1, 1);
+    });
+}
+
+#[gpui::test]
+fn variable_skip_literal_file_and_aggregated_targets(cx: &mut TestAppContext) {
+    let first = tempdir().unwrap();
+    let value = "$SAMPLE_ROOT/Example.ma";
+    fs::create_dir(first.path().join("$SAMPLE_ROOT")).unwrap();
+    fs::write(first.path().join(value), "").unwrap();
+    let mut rows = Vec::new();
+    for name in ["TestScene.ma", "Sample.ma"] {
+        let mut row = example_path_row(&first.path().join(name), &[Path::new(value)]);
+        row.refresh_path_resolution_cache();
+        assert_eq!(
+            row.path_resolution_cache[&0].resolution.status,
+            super::ScenePathResolutionStatus::Exists
+        );
+        row.id = rows.len() as u64 + 1;
+        rows.push(row);
+    }
+    let grouped = unresolved_model_rows(&rows, first.path(), true);
+    assert_eq!(grouped.len(), 1);
+    let targets = grouped[0].edit_targets.clone();
+    assert_eq!(targets, [(1, 0), (2, 0)]);
+    let (shell, visual_cx) = open_test_shell(cx);
+    shell.update_in(visual_cx, |shell, window, cx| {
+        shell.rows = rows;
+        for selection in [vec![(1, 0)], targets] {
+            let menu = path_context_menu_state(&shell.rows, &selection);
+            assert!(
+                menu.can_convert_to_absolute
+                    && menu.can_convert_to_plain_relative
+                    && menu.can_convert_to_workspace_double_slash_relative
+            );
+            for mode in [
+                PathCollectRewriteMode::Absolute,
+                PathCollectRewriteMode::PlainRelative,
+                PathCollectRewriteMode::WorkspaceDoubleSlashRelative,
+            ] {
+                shell.status_message = None;
+                if mode == PathCollectRewriteMode::Absolute {
+                    shell.convert_path_targets_to_absolute(selection.clone(), window, cx);
+                } else {
+                    shell.convert_path_targets_to_workspace_relative(
+                        selection.clone(),
+                        mode,
+                        window,
+                        cx,
+                    );
+                }
+                assert_variable_conversion_counts(shell, 0, selection.len());
+                assert!(
+                    shell
+                        .rows
+                        .iter()
+                        .all(|row| !row.dirty() && row.staged.overrides().is_empty())
+                );
+            }
+        }
+    });
+}
+
+#[test]
+fn variable_skip_saving_rows_show_disabled_conversions() {
+    let dir = tempdir().unwrap();
+    let mut row = variable_test_row(dir.path(), "$SAMPLE_ROOT/Example.ma");
+    row.busy = Some((RowOperation::Save, 0));
+    let menu = path_context_menu_state(&[row], &vec![(1, 0)]);
+    assert!(
+        menu.show_disabled_convert_to_absolute
+            && menu.show_disabled_convert_to_plain_relative
+            && menu.show_disabled_convert_to_workspace_double_slash_relative
+    );
+    assert!(
+        !menu.can_convert_to_absolute
+            && !menu.can_convert_to_plain_relative
+            && !menu.can_convert_to_workspace_double_slash_relative
+    );
+}
+
+#[gpui::test]
+fn variable_skip_pending_variables_and_known_nonconvertible_targets(cx: &mut TestAppContext) {
+    let dir = tempdir().unwrap();
+    let asset = dir.path().join("Example.tx");
+    fs::write(&asset, "").unwrap();
+    let mut row = example_path_row(
+        &dir.path().join("TestScene.ma"),
+        &[&asset, Path::new("$SAMPLE_ROOT/Sample.tx")],
+    );
+    row.refresh_path_resolution_cache();
+    row.path_resolution_cache.remove(&1);
+    let (shell, visual_cx) = open_test_shell(cx);
+    shell.update_in(visual_cx, |shell, window, cx| {
+        shell.rows = vec![row];
+        let selection = vec![(1, 0)];
+        let menu = path_context_menu_state(&shell.rows, &selection);
+        assert!(
+            !menu.can_convert_to_absolute
+                && !menu.can_convert_to_plain_relative
+                && !menu.can_convert_to_workspace_double_slash_relative
+        );
+        assert!(
+            !menu.show_disabled_convert_to_absolute
+                && !menu.show_disabled_convert_to_plain_relative
+                && !menu.show_disabled_convert_to_workspace_double_slash_relative
+        );
+        shell.status_message = None;
+        shell.convert_path_targets_to_absolute(selection, window, cx);
+        assert!(shell.status_message.is_none());
+        assert!(matches!(
+            shell.rows[0].path_entry_state(1),
+            super::PathEntryState::Pending
+        ));
+        shell.convert_path_targets_to_absolute(vec![(1, 1)], window, cx);
+        assert_variable_conversion_counts(shell, 0, 1);
+    });
+}

@@ -1214,6 +1214,11 @@ enum BannerMessage {
         staged: usize,
         skipped: usize,
     },
+    PathConversionVariables {
+        staged: usize,
+        variables: usize,
+        pending: usize,
+    },
     PathConversionPending {
         staged: usize,
         pending: usize,

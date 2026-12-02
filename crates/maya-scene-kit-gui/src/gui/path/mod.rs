@@ -690,6 +690,7 @@ impl GuiShell {
     ) {
         let mut values = BTreeMap::new();
         let mut pending = 0;
+        let mut variables = 0;
         for (row_id, entry_index) in normalize_path_edit_targets(targets) {
             let Some(index) = self.index_of_row_id(row_id) else {
                 continue;
@@ -698,14 +699,17 @@ impl GuiShell {
                 ConversionOutcome::Convert(value) => {
                     values.insert((row_id, entry_index), value);
                 }
+                ConversionOutcome::Variable => variables += 1,
                 ConversionOutcome::Pending => pending += 1,
                 ConversionOutcome::Unchanged | ConversionOutcome::NotConvertible => {}
             }
         }
+        let mut admitted = false;
         self.with_path_mutations(
             values.keys().copied().collect(),
             cx,
             |shell, targets, cx| {
+                admitted = true;
                 let mut planned = BTreeMap::new();
                 for &(row_id, entry_index) in &targets {
                     let index = shell.index_of_row_id(row_id).expect("admitted path target");
@@ -724,7 +728,7 @@ impl GuiShell {
                     shell.refresh_file_table(cx);
                     shell.persist();
                 }
-                if pending > 0 {
+                if variables > 0 || pending > 0 {
                     let staged = targets
                         .iter()
                         .filter(|target| {
@@ -735,14 +739,28 @@ impl GuiShell {
                             })
                         })
                         .count();
-                    shell.merge_mutation_banner(BannerMessage::PathConversionPending {
-                        staged,
-                        pending,
-                    });
+                    let banner = if variables > 0 {
+                        BannerMessage::PathConversionVariables {
+                            staged,
+                            variables,
+                            pending,
+                        }
+                    } else {
+                        BannerMessage::PathConversionPending { staged, pending }
+                    };
+                    shell.merge_mutation_banner(banner);
                 }
                 cx.notify();
             },
         );
+        if !admitted && variables > 0 {
+            self.merge_mutation_banner(BannerMessage::PathConversionVariables {
+                staged: 0,
+                variables,
+                pending,
+            });
+            cx.notify();
+        }
     }
 
     fn collect_action_in_progress(&mut self, cx: &mut Context<Self>) -> bool {

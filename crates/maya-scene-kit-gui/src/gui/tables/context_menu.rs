@@ -158,22 +158,25 @@ pub(in crate::gui) struct PathContextMenuState {
 
 #[derive(Default)]
 struct ConversionAvailability {
-    convertible: bool,
+    qualifies: bool,
     pending: bool,
 }
 
 impl ConversionAvailability {
     fn include(&mut self, outcome: ConversionOutcome) {
-        self.convertible |= matches!(outcome, ConversionOutcome::Convert(_));
+        self.qualifies |= matches!(
+            outcome,
+            ConversionOutcome::Convert(_) | ConversionOutcome::Variable
+        );
         self.pending |= matches!(outcome, ConversionOutcome::Pending);
     }
 
     fn checking(&self) -> bool {
-        !self.convertible && self.pending
+        !self.qualifies && self.pending
     }
 
     fn disabled(&self, editable: bool) -> bool {
-        self.checking() || (self.convertible && !editable)
+        self.checking() || (self.qualifies && !editable)
     }
 }
 
@@ -245,13 +248,13 @@ pub(in crate::gui) fn path_context_menu_state(
     let can_search_missing_files = has_editable_missing_search_target;
 
     PathContextMenuState {
-        can_convert_to_absolute: absolute.convertible && can_edit_path_values,
+        can_convert_to_absolute: absolute.qualifies && can_edit_path_values,
         show_disabled_convert_to_absolute: absolute.disabled(can_edit_path_values),
         absolute_checking: absolute.checking(),
-        can_convert_to_plain_relative: plain.convertible && can_edit_path_values,
+        can_convert_to_plain_relative: plain.qualifies && can_edit_path_values,
         show_disabled_convert_to_plain_relative: plain.disabled(can_edit_path_values),
         plain_relative_checking: plain.checking(),
-        can_convert_to_workspace_double_slash_relative: double_slash.convertible
+        can_convert_to_workspace_double_slash_relative: double_slash.qualifies
             && can_edit_path_values,
         show_disabled_convert_to_workspace_double_slash_relative: double_slash
             .disabled(can_edit_path_values),

@@ -2426,6 +2426,22 @@ pub(super) fn render_banner_message(i18n: &I18n, message: &BannerMessage) -> Str
                 ("skipped", skipped.to_string()),
             ],
         ),
+        BannerMessage::PathConversionVariables {
+            staged,
+            variables,
+            pending,
+        } => i18n.format(
+            if *pending > 0 {
+                "banner.path_conversion_variables_pending"
+            } else {
+                "banner.path_conversion_variables"
+            },
+            &[
+                ("staged", staged.to_string()),
+                ("variables", variables.to_string()),
+                ("pending", pending.to_string()),
+            ],
+        ),
         BannerMessage::PathConversionPending { staged, pending } => i18n.format(
             "banner.path_conversion_pending",
             &[

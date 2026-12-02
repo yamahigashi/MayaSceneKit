@@ -72,6 +72,8 @@
   "banner.analyze_completed": "{name} を {elapsed} で解析しました",
   "banner.default_hint": "ワークスペース用フォルダを選択して Maya scene を読み込みます。",
   "banner.dump_requires_single_selection": "Dump は単一選択のファイルでのみ実行できます",
+  "banner.path_conversion_variables": "{staged} 件を変換、変数を含む {variables} 件をスキップ",
+  "banner.path_conversion_variables_pending": "{staged} 件を変換、変数を含む {variables} 件をスキップ、{pending} 件を確認中",
   "banner.path_conversion_pending": "{staged} 件を変換、{pending} 件を確認中",
   "banner.inline_path_edit_failed": "インラインのパス編集に失敗しました: {error}",
   "banner.path_collect_result": "コピー {copied} 件、再利用 {reused} 件、パス変更 {staged} 件、変更済みまたは編集できないためスキップ {skipped} 件。",

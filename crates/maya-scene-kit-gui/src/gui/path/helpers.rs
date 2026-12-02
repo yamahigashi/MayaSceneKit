@@ -181,6 +181,7 @@ thread_local! {
 #[derive(Debug, PartialEq, Eq)]
 pub(in crate::gui) enum ConversionOutcome {
     Convert(String),
+    Variable,
     Unchanged,
     NotConvertible,
     Pending,
@@ -199,9 +200,10 @@ pub(in crate::gui) fn conversion_outcome(
     let Some(value) = effective_path_value_for_entry(row, entry_index) else {
         return ConversionOutcome::NotConvertible;
     };
-    if scene_path_value_style(&value) == ScenePathValueStyle::Variable
-        || mode == PathCollectRewriteMode::CopyOnly
-    {
+    if scene_path_value_style(&value) == ScenePathValueStyle::Variable {
+        return ConversionOutcome::Variable;
+    }
+    if mode == PathCollectRewriteMode::CopyOnly {
         return ConversionOutcome::NotConvertible;
     }
     let PathEntryState::Known(cached) = row.path_entry_state(entry_index) else {
