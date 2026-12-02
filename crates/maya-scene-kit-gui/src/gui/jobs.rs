@@ -1584,11 +1584,11 @@ impl GuiShell {
                         window,
                         cx,
                         move |path| {
-                            let before = GuiFileState::read(&path).ok();
+                            let before = GuiFileState::read(&path).ok(); // scene-io: background
                             let staged = stage_maya_ascii_with_options(&path, &options)
                                 .map_err(|err| err.to_string())?;
                             if staged.report.scene_format == SceneFormat::Ma {
-                                let after = GuiFileState::read(&path).ok();
+                                let after = GuiFileState::read(&path).ok(); // scene-io: background
                                 let acquired_file_state = before.filter(|_| before == after);
                                 let source = source_fingerprint(&staged.artifact.bytes);
                                 if !analysis_source
@@ -1792,7 +1792,7 @@ impl GuiShell {
                         &artifact, &path, backup_location,
                         source.as_ref().filter(|_| !is_ascii).map(|source| (source, source_changed.as_str())),
                     ).map_err(|err| err.to_string())?;
-                    let audit_file_state = GuiFileState::read(&path).ok();
+                    let audit_file_state = GuiFileState::read(&path).ok(); // scene-io: background
                     let saved_paths = if is_ascii {
                         Ok(None)
                     } else if let Some(mut report) = staged_paths_report {
@@ -1811,7 +1811,7 @@ impl GuiShell {
                         Ok(report) => (report, None),
                         Err(error) => (None, Some(error)),
                     };
-                    let audit_file_state = file_state_if_unchanged(&path, audit_file_state, GuiFileState::read);
+                    let audit_file_state = file_state_if_unchanged(&path, audit_file_state, GuiFileState::read); // scene-io: background
                     Ok(RowJobResult::Save {
                         promotion,
                         observation_error,

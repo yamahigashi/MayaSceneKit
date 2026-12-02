@@ -4,6 +4,33 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Path variables for reference paths: `audit --path-var NAME=VALUE` (CLI),
+  `audit(path_variables=...)` (Python), and a "Path variables" dialog in the GUI.
+  `$NAME`, `${NAME}`, `%NAME%`, `%{NAME}%` and a leading `~/` are recognized;
+  only registered variables are expanded.
+- GUI: path entries that cannot be resolved show a `?` mark with the reason.
+- GUI: path checks, conversions, searches, collection, edit checks, saves, line
+  numbers and workspace loading no longer block the window on slow or
+  unreachable network locations. Entries still being checked are shown as such.
+
+### Changed
+
+- A reference whose path contains unregistered variables and does not exist as
+  written is reported as `unresolved_reference` (with `resolved_path` null)
+  instead of `missing_reference`.
+- GUI: bulk path conversion leaves paths with variables unchanged and reports
+  how many it skipped.
+- GUI: saving a scene whose path edit is still being checked is refused for
+  that scene with a message; other scenes are saved.
+
+### Fixed
+
+- GUI: the missing-file search finds files reached through a file symlink.
+- GUI: converting a path with variables to absolute no longer produces
+  `<workspace>/$VAR/...`.
+
 ## [v0.4.0] - 2026-11-12
 
 This release expands script audit coverage, makes path replacement and cleaning
@@ -13,10 +40,8 @@ saved files consistent. It includes the changes from the unreleased v0.3.1.
 ### Migration notes
 
 - Stricter audits can change verdicts from allow to review or deny on unchanged
-  scenes. Audit now reports aliases of maya.mel.eval, connectAttr commands with
-  unresolvable plugs, Maya Binary connections into unmapped execution-capable
-  attributes, and budget-truncated code-like text. Scene scripts that call
-  loadPlugin or source are denied by design.
+  scenes due to expanded static analysis coverage and stricter uncertainty
+  checks. Scene scripts that call loadPlugin or source are denied by design.
 - Persistent caches rebuild automatically: observe cache schema is 34 and audit
   cache schema is 38. Cache identities now include the loaded schema and
   node-info contents; audit caches also account for load options.
@@ -105,14 +130,11 @@ saved files consistent. It includes the changes from the unreleased v0.3.1.
 
 ### Added
 
-- Audit follows script bodies connected into execution attributes in MA and MB
-  scenes, including short and long attribute names, and reports overwritten
-  script-node assignments and connection provenance.
-- MEL audit now emits mel_system, mel_popen, mel_file_open, mel_file_write,
-  mel_evalecho, mel_callpython, mel_source, mel_loadplugin, and mel_sysfile
-  finding codes for dangerous command and function calls. Read-only fopen modes
-  and query-only sysFile calls are excluded. Existing allowlist entries for
-  other finding codes do not cover these new codes.
+- Expanded audit coverage and provenance reporting for execution surfaces across
+  MA and MB scenes.
+- Expanded MEL audit finding codes for dangerous command and function calls.
+  Existing allowlist entries for other finding codes do not cover these new
+  codes.
 - Inspect text starts with a completeness= line, including --at-offset output.
   Audit reports truncated MB trees and stopped section scans as coverage issues.
 - The GUI replacement preview shows per-entry skip reasons, including partially
@@ -159,20 +181,16 @@ saved files consistent. It includes the changes from the unreleased v0.3.1.
   node types, and encoded node names; each block is removed once. Clean honours
   --max-bytes and --node-info.
 - MA parsing tracks blocks by command semantics instead of indentation, resolves
-  absolute plugs and attribute aliases, and reports malformed createNode,
-  unknown top-level statements, and unmapped execution attributes. File command
-  callbacks accept both -c and -command. ASCII conversion escapes scene-derived
-  values; non-ASCII addAttr names no longer break prefix stripping.
+  absolute plugs and attribute aliases, and improves diagnostics for malformed
+  statements. ASCII conversion escapes scene-derived values; non-ASCII addAttr
+  names no longer break prefix stripping.
 - MB parsing accepts omitted padding for a final child ending at its parent
   boundary and retains parsed siblings when another child is malformed.
   Section scans accept all chunk tags and respect the parse-time budget.
-- Python audit visits all AST positions and resolves lexical scopes, wildcard
-  imports, loop bindings, and unresolved calls more accurately. Python 2
-  normalization preserves string contents and print/exec used as names. MEL
-  analysis examines every sink argument and nested literal eval bodies.
-- Python analysis reports excessive nesting, oversized bodies, and thread
-  creation failures as coverage gaps instead of panicking. Other surfaces
-  remain eligible for analysis when one body exceeds its budget.
+- Improved Python and MEL static audit accuracy, compatibility normalization,
+  and analysis scope resolution.
+- Python analysis reports budget or resource limits as coverage gaps instead of
+  panicking, while keeping other surfaces eligible for analysis.
 - Cache snapshots use the file state and digests of the bytes actually read.
   Budget-blocked reports retain load-time state when available; in-memory
   reports without that state do not produce cache snapshots.
@@ -290,19 +308,13 @@ large workspaces.
 ## [v0.2.4] - 2026-06-11
 
 This release tightens execution-surface detection across Maya ASCII and Maya
-Binary scenes. MEL audit behavior now uses sink-aware analysis instead of
-whole-surface body-assembly heuristics, schema data can drive execution
-observation for script-bearing attributes, and adapter surfaces expose richer
-evidence for review.
+Binary scenes, introduces schema-driven execution observation for script-bearing
+attributes, and exposes richer evidence for review.
 
 ### Added
 
-- Added sink-aware MEL string-flow facts in the `formats` and `observe` layers
-  so audit can distinguish fixed literals, assembled literals, proc references,
-  dynamic values, and unresolved values at known MEL execution sinks.
-- Added the review signal `mel_body_assembly_without_sink` for reconstructed
-  code-like MEL bodies that appear in execution context without proven sink
-  reachability.
+- Added sink-aware MEL analysis and review-signal reporting in the formats and
+  observe layers.
 - Added a dedicated GUI action to stage deletion of
   `uiConfigurationScriptNode` from the main Edit menu and file-list context
   menu using the existing scene-edit clean pipeline.
@@ -310,19 +322,13 @@ evidence for review.
   node attributes, backed by `schemas/node_info.yaml`.
 - Added file-list Explorer actions in the GUI so users can open selected scene
   files or their containing folders directly from workspace tables.
-- Added Python audit findings for file open, file write, and Maya autorun
-  persistence markers such as `userSetup` script paths.
+- Added Python audit findings for file operations and persistence indicators.
 - Added first-party fuzz targets for Maya Binary parsing, Maya ASCII selective
-  extraction, MEL top-level audit candidate parsing, and observe execution
-  extraction.
+  extraction, MEL parsing, and observe execution extraction.
 
 ### Changed
 
-- Replaced MEL’s previous whole-surface `obfuscation_markers` deny heuristic
-  with sink-aware sink-argument analysis for `python`, `eval`,
-  `evalDeferred`, callback payloads, and `scriptJob`.
-- Updated callback handling so bare proc references remain review-only while
-  inline callback bodies are treated as sink-reaching execution surfaces.
+- Replaced MEL’s previous whole-surface heuristic with sink-aware analysis.
 - Made review signals disposition-relevant:
   - `strict_default` now escalates to at least `Review`
   - `hardened_untrusted` now escalates to at least `DenyUncertain`
@@ -336,26 +342,15 @@ evidence for review.
   the newer MEL parsing behavior.
 - Cached parsed schema node information so repeated observe/audit flows can
   reuse the same node semantics more efficiently.
-- Made Maya Binary execution coverage fail closed for unexplained text-like raw
-  payloads instead of relying only on marker words.
-- Extended execution-surface extraction to catch generic render MEL callback
-  attributes on unprofiled node types.
-- Made hardened audit treat partial Maya Binary validation as
-  disposition-relevant uncertainty.
+- Tightened Maya Binary execution coverage checks and made hardened audit treat
+  partial Maya Binary validation as disposition-relevant uncertainty.
 - Reclassified non-standard declarative `requires` entries as reviewable
   dependency facts while keeping `requires maya` informational.
 
 ### Fixed
 
-- Fixed false positives where ordinary MEL string assembly for names,
-  namespaces, attribute paths, and UI labels could be escalated as malicious
-  body assembly.
-- Fixed false positives where non-script string attributes and Maya Binary
-  reference metadata could be treated as raw execution surfaces.
-- Fixed Maya ASCII analysis coverage so execution-bearing attributes discovered
-  during selective loading are included in audit analysis.
-- Fixed Python obfuscation marker detection so markers produced after parsing
-  still affect audit results.
+- Fixed false positives and coverage gaps in MEL, Python, and Maya Binary
+  audit analysis.
 - Fixed GUI file-list Explorer actions for path-owner rows and missing-file
   cases.
 - Fixed a dead review path where audit review signals were collected but could

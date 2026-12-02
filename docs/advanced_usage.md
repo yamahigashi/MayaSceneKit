@@ -11,13 +11,15 @@ maya-scene-kit <command> [options]
 
 Current CLI commands:
 
-- `inspect`: inspect Maya Binary chunk structure
-- `dump`: dump `requires` plus script nodes from a file or directory
-- `paths`: extract file and reference paths from a file or directory, including `fileTextureName` owners such as `file`, `psdFileTex`, and `movie`
-- `audit`: audit execution-capable surfaces
-- `to-ascii`: convert Maya Binary scenes to Maya ASCII and optionally emit decode issues
-- `clean`: remove script nodes and save in forensic mode
-- `replace`: replace file and reference paths in forensic mode
+| Command | Input | Purpose | Key Output Options |
+| --- | --- | --- | --- |
+| `inspect` | Single File | Inspect Maya Binary chunk structure | `--max-depth`, `--preview-bytes`, `--at` |
+| `dump` | File or Directory | Dump `requires` plus script nodes | `--out`, `--out-dir` |
+| `paths` | File or Directory | Extract reference and `fileTextureName` paths such as `file`, `psdFileTex`, and `movie` | `--kind`, `--json`, `--out`, `--out-dir` |
+| `audit` | File or Directory | Audit execution-capable surfaces | `--json`, `--summary-only`, `--rule`, `--allowlist`, `--max-preview` |
+| `to-ascii` | Single File | Convert Maya Binary scenes to Maya ASCII | `--mode`, `--issues-json`, `--write-unknown-blobs`, `--embed-metadata` |
+| `clean` | Single File | Remove script nodes and save in forensic mode | — |
+| `replace` | File or Directory | Replace file and reference paths in forensic mode | `--rule`, `--out`, `--out-dir` |
 
 Common options:
 
@@ -253,6 +255,69 @@ failure when auditing multiple scenes. Configuration errors, including invalid
 node-info overlays or schema configuration, remain tool errors: exit 1 with the
 config error on stderr. Non-scene output failures still return 1.
 
+## Path Variables In Reference Paths
+
+Maya scenes can write file and reference paths with environment variables, for
+example `$ASSET_ROOT/chars/Example.ma`. MayaSceneKit expands only the variables
+you register. It never reads its own process environment to resolve scene
+paths, so an audit gives the same result on every machine that passes the same
+values, and a scene cannot make the tool look up an arbitrary environment
+variable.
+
+Register variables for `audit` with `--path-var`, once per variable:
+
+```bash
+maya-scene-kit audit incoming/ --path-var ASSET_ROOT=//server/share/assets --path-var SHOT=sh010
+```
+
+To forward a value from your shell, pass it explicitly:
+`--path-var ASSET_ROOT="$ASSET_ROOT"`.
+
+### Notations
+
+| Notation | Expanded on |
+|---|---|
+| `$NAME` | all platforms |
+| `${NAME}` | all platforms |
+| `%NAME%` | Windows only |
+| `%{NAME}%` | Windows only |
+| leading `~/` | Linux and macOS (`HOME`) |
+
+- `$NAME` takes letters, digits, and `_`, and does not start with a digit.
+  A registered name with other characters, such as `SAMPLE-ROOT` or
+  `SampleFiles(x86)`, must be written as `${NAME}` or `%NAME%` in the scene.
+- On Windows, names are compared without regard to case.
+- An unclosed `%NAME` is treated as literal text.
+- A registered value must not be empty and must not contain a variable itself.
+
+### When a path cannot be expanded
+
+A path that contains variables is left unexpanded when a variable is not
+registered, when it uses `%NAME%` on Linux or macOS, or when a registered value
+lists several locations (`;` on Windows, `:` elsewhere). If the path also does
+not exist as literal text, the reference is reported as `unresolved_reference`
+with `resolved_path` set to null, and the message names the variables.
+
+Before this change such references were reported as `missing_reference`.
+Scripts that count missing references should also count `unresolved_reference`.
+
+### What a registered value can affect
+
+- Registered values appear in audit output, in expanded `resolved_path`
+  values. Do not register secrets.
+- A variable can stand for the host or share of a UNC path. The expanded path
+  is checked for existence, so the tool contacts that host.
+
+### GUI
+
+The GUI keeps its own variable list in the settings (the "Path variables" item in Settings, or the context menu of a path row whose variables are undefined).
+An entry is either a fixed value or "from environment"; the environment is
+read only for entries you saved as "from environment".
+
+When the GUI reads its settings from the current folder instead of your user
+settings folder, path variables are turned off and a banner says so. Entries
+stay in the settings but none is applied.
+
 ## Audit Allowlists
 
 An allowlist marks findings that a reviewer has already accepted for one exact
@@ -322,6 +387,16 @@ and writes to the user file only if the finding would actually be allowed; it
 never overwrites a user file it cannot parse. The button stays disabled, with the
 reason shown, for findings that are already allowed, ids that can never be
 allowed, files with unsaved edits or pending re-audit, and grouped rows.
+
+## GUI Workspace Features
+
+The desktop GUI (`maya-scene-kit-gui`) provides folder-scale triage and staged editing across four tabs: Overview, Audit, Paths, and Log.
+
+- Workspace scanning and cache: Open a folder and enable Auto to scan `.ma` and `.mb` files. When Settings > Enable cache is enabled, analysis results are persisted across sessions for faster reloads. Configured folder basenames such as `backup` and `autosave` can be ignored during scans.
+- Audit triage and allowlists: Review findings and full script bodies, delete individual or selected script nodes, or allow verified script hashes into the user allowlist.
+- Path triage and asset operations: Filter reference and `fileTextureName` paths by existence status, search for missing files on disk, stage literal or regular-expression replacements with live Before/After previews, convert between relative and absolute paths, collect external files into a target folder, or delete path-owner nodes.
+- Staged saves and backups: Review dirty rows, undo or redo staged edits, and save selected or all dirty files with optional automatic backups in the same directory or a backup folder.
+- Localization: Switch the interface language between English, Japanese, and Chinese.
 
 ## Related Docs
 

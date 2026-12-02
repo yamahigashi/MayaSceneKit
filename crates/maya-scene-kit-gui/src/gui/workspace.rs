@@ -234,7 +234,7 @@ impl GuiShell {
             cx.background_executor(),
             path::background::PathTaskKind::WorkspaceProbe,
             move || {
-                let available = folder.is_dir();
+                let available = folder.is_dir(); // scene-io: background
                 (folder, available)
             },
         );
@@ -515,7 +515,7 @@ impl GuiShell {
                     let root_for_scan = root.clone();
                     let result = executor
                         .spawn(async move {
-                            let root_is_directory = root_for_scan.is_dir();
+                            let root_is_directory = root_for_scan.is_dir(); // scene-io: background
                             let files = if root_is_directory {
                                 discover_workspace_scene_files(&root_for_scan, &state)
                             } else {

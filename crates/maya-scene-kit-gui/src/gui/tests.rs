@@ -12653,6 +12653,85 @@ mod allowlist_tests {
     }
 
     #[gpui::test]
+    fn selected_scene_tables_survive_file_removal(cx: &mut TestAppContext) {
+        let dir = tempdir().unwrap();
+        let ascii = dir.path().join("Example.ma");
+        let binary = dir.path().join("Sample.mb");
+        let texture = "createNode file -n \"ExampleTexture\";\nsetAttr \".ftn\" -type \"string\" \"asset/example/file.tx\";";
+        fs::write(
+            &ascii,
+            format!("{SCENE}{texture}\npython(\"print('Example')\");\n"),
+        )
+        .unwrap();
+        write_example_script_mb(&binary, "Example");
+        let (shell, visual) = open_test_shell(cx);
+        shell.update_in(visual, |shell, _, cx| {
+            let mut rows = vec![
+                current_row(1, &ascii, &shell.audit_plan),
+                current_row(2, &binary, &shell.audit_plan),
+            ];
+            for row in &mut rows {
+                row.selected = true;
+            }
+            shell.replace_rows(rows);
+            shell.refresh_file_table(cx);
+        });
+        visual.run_until_parked();
+        shell.update_in(visual, |shell, _, cx| {
+            shell.refresh_file_table(cx);
+            let files = shell.file_table.read(cx).delegate().rows.clone();
+            let audit = shell.audit_table.read(cx).delegate().rows.clone();
+            let paths = shell.path_table.read(cx).delegate().rows.clone();
+            assert_eq!(files.len(), 2);
+            assert!(files.iter().all(|row| row.selected));
+            assert!(!audit.is_empty());
+            assert!(!paths.is_empty());
+            fs::remove_file(ascii).unwrap();
+            fs::remove_file(binary).unwrap();
+            shell.refresh_file_table(cx);
+            assert_eq!(audit, shell.audit_table.read(cx).delegate().rows);
+            let rebuilt = &shell.file_table.read(cx).delegate().rows;
+            assert_eq!(files.len(), rebuilt.len());
+            for (old, new) in files.iter().zip(rebuilt) {
+                assert_eq!(old.id, new.id);
+                assert_eq!(old.selected, new.selected);
+                assert_eq!(old.dirty, new.dirty);
+                assert_eq!(old.is_processing, new.is_processing);
+                assert_eq!(old.tone, new.tone);
+                assert_eq!(old.state_mark, new.state_mark);
+                assert_eq!(old.name, new.name);
+                assert_eq!(old.has_scene_workspace, new.has_scene_workspace);
+                assert_eq!(old.status, new.status);
+                assert_eq!(old.findings, new.findings);
+                assert_eq!(old.missing, new.missing);
+                assert_eq!(old.size, new.size);
+                assert_eq!(old.modified, new.modified);
+            }
+            let rebuilt = &shell.path_table.read(cx).delegate().rows;
+            assert_eq!(paths.len(), rebuilt.len());
+            for (old, new) in paths.iter().zip(rebuilt) {
+                assert_eq!(old.skip_lines, new.skip_lines);
+                assert_eq!(old.edit_targets, new.edit_targets);
+                assert_eq!(old.captured_order, new.captured_order);
+                assert_eq!(old.path_kind, new.path_kind);
+                assert_eq!(old.owner_deletable, new.owner_deletable);
+                assert_eq!(old.owner_deleted, new.owner_deleted);
+                assert_eq!(old.selected, new.selected);
+                assert_eq!(old.scene, new.scene);
+                assert_eq!(old.node, new.node);
+                assert_eq!(old.value, new.value);
+                assert_eq!(old.value_style, new.value_style);
+                assert_eq!(old.dirty, new.dirty);
+                assert_eq!(old.resolution_badge, new.resolution_badge);
+                assert_eq!(old.unresolved_reason, new.unresolved_reason);
+                assert_eq!(old.editable, new.editable);
+                assert_eq!(old.editing, new.editing);
+                assert_eq!(old.preview_only, new.preview_only);
+            }
+        });
+    }
+
+    #[gpui::test]
     fn dump_owner_form_waits_and_survives_scene_removal(cx: &mut TestAppContext) {
         let dir = tempdir().unwrap();
         let path = dir.path().join("Example.mb");
@@ -12663,7 +12742,7 @@ mod allowlist_tests {
             install_dump_only_row(shell, &path);
             let entry = &shell.rows[0].dump_report.as_ref().unwrap().script_entries[0];
             let body = entry.body.trim();
-            let chunk = crate::gui::collect_raw_chunks(&path)
+            let chunk = maya_scene_kit_edit::scene::collect_raw_chunks(&path)
                 .unwrap()
                 .into_iter()
                 .find(|chunk| {

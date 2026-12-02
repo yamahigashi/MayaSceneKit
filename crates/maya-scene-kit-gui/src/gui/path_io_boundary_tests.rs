@@ -265,6 +265,18 @@ const MIXED_FORBIDDEN: &[&str] = &[
     "SceneResourceResolver",
     "resolve_scene_path_value",
 ];
+const SCENE_FORBIDDEN: &[&str] = &[
+    "GuiFileState::read",
+    "fs::read(",
+    "fs::metadata(",
+    ".is_dir(",
+    ".is_file(",
+    ".exists(",
+    "read_dir(",
+    "canonicalize(",
+    "symlink_metadata(",
+    "collect_raw_chunks",
+];
 const UI_FORBIDDEN: &[&str] = &[
     ".is_file(",
     ".is_dir(",
@@ -394,9 +406,20 @@ fn production_source(source: &str) -> String {
     String::from_utf8(bytes).unwrap()
 }
 
-fn path_io_violations(source: &str, mixed: bool) -> Vec<(usize, &'static str)> {
+fn path_io_violations(source: &str, mixed: bool, scene: bool) -> Vec<(usize, &'static str)> {
     let mut hits = Vec::new();
     for (index, line) in production_source(source).lines().enumerate() {
+        if scene
+            && !["// scene-io: background", "// scene-io: app-files"]
+                .iter()
+                .any(|marker| line.trim_end().ends_with(marker))
+        {
+            for &term in SCENE_FORBIDDEN {
+                if line.contains(term) {
+                    hits.push((index + 1, term));
+                }
+            }
+        }
         if mixed && line.trim_end().ends_with("// path-io: scene-location") {
             continue;
         }
@@ -417,13 +440,14 @@ fn ui_sources_keep_filesystem_work_outside_path_handlers() {
     assert_eq!(
         path_io_violations(
             "#[cfg(test)]\npub use example::{Sample, Test};\nfn example() { fs::metadata(path); }",
+            false,
             false
         ),
         [(3, "metadata("), (3, "fs::")]
     );
     assert!(path_io_violations(
         "#[cfg(test)]\nmod example { fn sample() { let _ = r#\"}\"#; /* } */ let _ = '}'; fs::read_dir(path); } }",
-        false
+        false, false
     ).is_empty());
     macro_rules! sources {
         ($($file:literal),+) => { [$(($file, include_str!($file))),+] };
@@ -438,14 +462,48 @@ fn ui_sources_keep_filesystem_work_outside_path_handlers() {
         "tables/path.rs",
         "results.rs"
     );
-    let mixed = sources!("helpers.rs", "mod.rs", "jobs.rs", "auto_analyze.rs");
+    let mixed = sources!(
+        "helpers.rs",
+        "mod.rs",
+        "jobs.rs",
+        "auto_analyze.rs",
+        "shell.rs",
+        "workspace.rs"
+    );
     let mut hits = Vec::new();
     for (files, mixed) in [(pure.as_slice(), false), (mixed.as_slice(), true)] {
         for &(file, source) in files {
-            for (line, term) in path_io_violations(source, mixed) {
+            for (line, term) in
+                path_io_violations(source, mixed, mixed && file != "auto_analyze.rs")
+            {
                 hits.push(format!("{file}:{line} {term}"));
             }
         }
     }
     assert!(hits.is_empty(), "{}", hits.join("\n"));
+}
+
+#[test]
+fn scene_io_markers_only_exempt_scene_io_terms() {
+    for (source, expected) in [
+        (
+            "fn refresh_audit_table() { path.exists(); }",
+            Some(".exists("),
+        ),
+        ("collect_raw_chunks(&row.path)", Some("collect_raw_chunks")),
+        ("path.exists() // scene-io: background", None),
+        ("path.exists() // scene-io: app-files", None),
+        (
+            "SceneResourceResolver::new() // scene-io: app-files",
+            Some("SceneResourceResolver"),
+        ),
+    ] {
+        assert_eq!(
+            path_io_violations(source, true, true),
+            expected
+                .into_iter()
+                .map(|term| (1, term))
+                .collect::<Vec<_>>()
+        );
+    }
 }

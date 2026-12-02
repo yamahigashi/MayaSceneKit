@@ -1271,7 +1271,8 @@ pub(super) fn source_fingerprint(
 pub(super) fn read_destination_source(
     path: &Path,
 ) -> io::Result<Option<maya_scene_kit_observe::scene::paths::SceneSourceFingerprint>> {
-    match fs::read(path) {
+    match fs::read(path) // scene-io: background
+    {
         Ok(bytes) => Ok(Some(source_fingerprint(&bytes))),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
@@ -1284,7 +1285,7 @@ pub(super) fn validate_save_source(
     source_changed: &str,
 ) -> Result<(), io::Error> {
     let matches = expected.is_some_and(|expected| {
-        fs::read(output_path).is_ok_and(|bytes| source_fingerprint(&bytes) == *expected)
+        fs::read(output_path).is_ok_and(|bytes| source_fingerprint(&bytes) == *expected) // scene-io: background
     });
     if matches {
         Ok(())
@@ -1305,7 +1306,8 @@ pub(super) fn save_staged_artifact_with_backup(
     if let Some((source, message)) = source_check {
         validate_save_source(output_path, Some(source), message)?;
     }
-    if output_path.exists() {
+    let needs_backup = output_path.exists(); // scene-io: background
+    if needs_backup {
         let backup_path = next_backup_path(output_path, backup_location);
         if let Some(parent) = backup_path.parent() {
             fs::create_dir_all(parent)?;
@@ -1329,7 +1331,8 @@ pub(super) fn next_backup_path(path: &Path, backup_location: BackupLocationPrefe
 
     let mut candidate = backup_parent.join(backup_file_name(file_name, 1));
     let mut depth = 2usize;
-    while candidate.exists() {
+    while candidate.exists( // scene-io: background
+    ) {
         candidate = backup_parent.join(backup_file_name(file_name, depth));
         depth += 1;
     }
@@ -2022,8 +2025,8 @@ pub(super) fn discover_scene_file(path: PathBuf) -> Option<DiscoveredSceneFile> 
 
 fn scene_file_metadata(path: &Path) -> Option<fs::Metadata> {
     detect_format(path)?;
-    let metadata = fs::metadata(path).ok()?;
-    metadata.is_file().then_some(metadata)
+    let metadata = fs::metadata(path).ok()?; // scene-io: background
+    metadata.is_file().then_some(metadata) // scene-io: background
 }
 
 fn discovered_file(path: PathBuf, metadata: fs::Metadata) -> DiscoveredSceneFile {
@@ -2065,13 +2068,15 @@ fn discover_workspace_scene_files_recursively(
     if !visited_directories.insert(workspace_scan_identity(path)) {
         return;
     }
-    let Ok(read_dir) = fs::read_dir(path) else {
+    let entries = fs::read_dir(path); // scene-io: background
+    let Ok(read_dir) = entries else {
         return;
     };
     let mut entries: Vec<_> = read_dir.flatten().map(|entry| entry.path()).collect();
     entries.sort_unstable();
     for path in entries {
-        if path.is_dir() {
+        let is_directory = path.is_dir(); // scene-io: background
+        if is_directory {
             if should_ignore_workspace_directory(&path, state) {
                 continue;
             }
@@ -2094,7 +2099,7 @@ fn discover_workspace_scene_files_recursively(
 }
 
 fn workspace_scan_identity(path: &Path) -> PathBuf {
-    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()) // scene-io: background
 }
 
 #[cfg(test)]

@@ -7,6 +7,7 @@ For end-user Python package usage, see [Python usage](python_usage.md).
 
 The repository is a layered Rust workspace:
 
+- `crates/maya-mb`: standalone Maya Binary IFF chunk reader and encoder with no Maya semantics
 - `crates/maya-scene-kit-formats`: low-level `.ma` / `.mb` parsing, spans,
   bytes, and format-native rewrite helpers
 - `crates/maya-scene-kit-observe`: scene facts, recovery, schema lookup,
@@ -40,6 +41,20 @@ For docs-only changes, at minimum check Markdown diffs for whitespace errors:
 
 ```bash
 git diff --check
+```
+
+## Linux GUI Build Dependencies
+
+Building `maya-scene-kit-gui` on Linux requires X11, font, and keyboard development libraries:
+
+```bash
+sudo apt-get install -y \
+  pkg-config \
+  libfontconfig1-dev \
+  libfreetype6-dev \
+  libxcb1-dev \
+  libxkbcommon-dev \
+  libxkbcommon-x11-dev
 ```
 
 ## Python Binding Development

@@ -8,6 +8,8 @@ repository development, see [Development](development.md).
 
 ## Install
 
+Prebuilt Python 3.7+ `abi3` wheels are published on GitHub Releases for Windows x86_64 and Linux x86_64. Because the wheel targets the Python stable ABI, a single wheel works across standalone Python installations and matching-architecture `mayapy` runtimes.
+
 Download a release wheel from GitHub Releases and install it with `pip`:
 
 ```powershell
@@ -61,7 +63,7 @@ The package currently exports:
 - `dump_scripts(path, max_bytes=None)`
 - `dump_requires(path, max_bytes=None)`
 - `collect_paths(path, kind="all", max_bytes=None)`
-- `audit(path, rules=[], max_preview=96, include_digests=True, node_info_paths=[], max_bytes=None, recursive=True, allowlist_paths=[])`
+- `audit(path, rules=[], max_preview=96, include_digests=True, node_info_paths=[], max_bytes=None, recursive=True, allowlist_paths=[], *, path_variables=None)`
 - `preview_clean(path, max_bytes=None)`
 - `clean(input_path, output_path, max_bytes=None)`
 - `preview_replace(path, rules, max_bytes=None)`
@@ -79,6 +81,14 @@ the CLI `--allowlist` option (see
 [Audit allowlists](advanced_usage.md#audit-allowlists)); an unreadable or
 invalid file raises `MayaSceneKitError`. Each finding carries `allowed_by`
 (`None` or `{"hash", "source"}`), and reports carry `allowed_finding_count`.
+
+`path_variables` is a dictionary of variable name to value used to expand
+variables in reference paths, for example
+`audit("incoming/", path_variables={"ASSET_ROOT": "//server/share/assets"})`.
+Only these variables are expanded; the process environment is not read. An
+invalid name or value raises `MayaSceneKitError`. See
+[Path variables in reference paths](advanced_usage.md#path-variables-in-reference-paths)
+for the notations and rules.
 
 ## Patterns
 

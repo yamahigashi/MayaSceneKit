@@ -40,7 +40,7 @@ use maya_scene_kit_edit::scene::{
     MayaAsciiConversionReport, PathOwnerDeletePreview, PathOwnerDeleteTarget, PathReplaceChanges,
     PathReplaceMode, PathReplaceOverride, PathReplacePreview, PathReplaceRule,
     PathReplaceStageResult, SceneEditIntent, SceneEditPlan, StagedSceneArtifact,
-    clean_target_for_execution_origin, collect_raw_chunks,
+    clean_target_for_execution_origin,
     preview_replace_scene_path_candidates_in_report_with_options, save_staged_artifact,
     stage_maya_ascii_with_options, stage_replace_scene_paths_with_overrides_in_report_with_options,
     stage_scene_edit_plan_with_options,
@@ -826,7 +826,7 @@ struct GuiFileState {
 
 impl GuiFileState {
     fn read(path: &Path) -> io::Result<Self> {
-        let metadata = fs::metadata(path)?;
+        let metadata = fs::metadata(path)?; // scene-io: background
         Ok(Self {
             size: metadata.len(),
             modified_unix_nanos: metadata

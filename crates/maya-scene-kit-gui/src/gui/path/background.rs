@@ -4,6 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use maya_scene_kit_edit::scene::collect_raw_chunks;
 use maya_scene_kit_observe::scene::{
     SceneResourceResolver, path_relative_to_root, scripts::ScriptNodeEntry,
 };

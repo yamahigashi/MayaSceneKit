@@ -20,7 +20,7 @@ fn probe_startup_root(root: PathBuf) -> Option<bool> {
     let (sender, receiver) = std::sync::mpsc::channel();
     #[cfg(not(test))]
     std::thread::spawn(move || {
-        let _ = sender.send(root.is_dir());
+        let _ = sender.send(root.is_dir()); // scene-io: background
     });
     #[cfg(test)]
     if !SILENT_STARTUP_PROBE.replace(false) {
