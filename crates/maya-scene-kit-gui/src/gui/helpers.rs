@@ -1918,21 +1918,27 @@ pub(super) fn reconcile_workspace_rows_from_discovered_files(
     existing_rows: Vec<SceneRow>,
     files: Vec<DiscoveredSceneFile>,
     next_row_id: &mut u64,
-) -> Vec<SceneRow> {
+) -> (Vec<SceneRow>, Vec<u64>) {
     let mut rows_by_path = existing_rows
         .into_iter()
         .map(|row| (row.path.clone(), row))
         .collect::<BTreeMap<_, _>>();
     let mut rows = Vec::new();
+    let mut changed_roots = Vec::new();
     for file in files {
-        if let Some(row) = rows_by_path.remove(&file.path) {
+        if let Some(mut row) = rows_by_path.remove(&file.path) {
+            if row.scene_workspace_root != file.scene_workspace_root {
+                row.scene_workspace_root = file.scene_workspace_root;
+                row.invalidate_path_resolution_state();
+                changed_roots.push(row.id);
+            }
             rows.push(row);
         } else {
             rows.push(SceneRow::from_discovered_file(*next_row_id, file));
             *next_row_id += 1;
         }
     }
-    rows
+    (rows, changed_roots)
 }
 
 pub(super) fn load_rows_from_state(state: &PersistedState, next_row_id: &mut u64) -> Vec<SceneRow> {

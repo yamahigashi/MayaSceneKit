@@ -441,7 +441,7 @@ impl GuiShell {
     ) {
         self.workspace_scan_state.in_flight = false;
         self.workspace_scan_state.kind = result.kind;
-        match result.kind {
+        let changed_roots = match result.kind {
             WorkspaceScanKind::ReplaceAll => {
                 let rows = build_rows_from_discovered_files(result.files, &mut self.next_row_id);
                 self.replace_rows(rows);
@@ -455,10 +455,11 @@ impl GuiShell {
                     count: self.rows.len(),
                     path: result.root,
                 });
+                Vec::new()
             }
             WorkspaceScanKind::Rescan => {
                 let existing_rows = std::mem::take(&mut self.rows);
-                let rows = reconcile_workspace_rows_from_discovered_files(
+                let (rows, changed_roots) = reconcile_workspace_rows_from_discovered_files(
                     existing_rows,
                     result.files,
                     &mut self.next_row_id,
@@ -470,9 +471,13 @@ impl GuiShell {
                 self.selected_path_rows.clear();
                 self.path_selection_anchor = None;
                 self.status_message = None;
+                changed_roots
             }
-        }
+        };
         self.refresh_file_table(cx);
+        for row_id in changed_roots {
+            self.request_path_resolution_refresh(row_id, cx);
+        }
         self.refresh_app_menus(window, cx);
         self.schedule_cache_sweep(window, cx);
         self.schedule_periodic_cache_sweep(window, cx);

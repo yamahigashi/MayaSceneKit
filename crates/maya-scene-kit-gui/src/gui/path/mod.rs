@@ -1201,7 +1201,7 @@ impl GuiShell {
                     };
                     row.sync_findings_count();
                 }
-                self.refresh_row_path_resolution_state(row_index);
+                self.request_path_resolution_refresh(row_id, cx);
                 if restage_scene_edits {
                     self.stage_scene_edits_for_row(
                         row_index,
@@ -1406,7 +1406,8 @@ impl GuiShell {
                 FileStatus::Idle
             };
             row.sync_findings_count();
-            self.refresh_row_path_resolution_state(row_index);
+            let row_id = row.id;
+            self.request_path_resolution_refresh(row_id, cx);
             self.record_job("undo", row_path, None, "cleared".to_string(), false);
         }
 
@@ -1490,7 +1491,8 @@ impl GuiShell {
             FileStatus::Idle
         };
         row.sync_findings_count();
-        self.refresh_row_path_resolution_state(row_index);
+        row.invalidate_path_resolution_state();
+        self.request_path_resolution_refresh(row_id, cx);
         self.spawn_replace_artifact_refresh(row_id, revision, cx);
     }
 

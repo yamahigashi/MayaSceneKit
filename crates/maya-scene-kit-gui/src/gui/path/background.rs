@@ -84,7 +84,6 @@ pub(in crate::gui) struct PathResolutionRefreshInput {
     pub(in crate::gui) row_id: u64,
     pub(in crate::gui) revision: u64,
     pub(in crate::gui) scene_path: PathBuf,
-    pub(in crate::gui) scene_workspace_root: Option<PathBuf>,
     pub(in crate::gui) effective_values: Vec<(usize, String)>,
 }
 

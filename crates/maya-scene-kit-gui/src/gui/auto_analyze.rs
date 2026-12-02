@@ -494,6 +494,42 @@ impl GuiShell {
             .collect()
     }
 
+    pub(super) fn request_path_resolution_refresh(&mut self, row_id: u64, cx: &mut Context<Self>) {
+        let Some(index) = self.index_of_row_id(row_id) else {
+            return;
+        };
+        self.rows[index].refresh_missing_path_count_cache();
+        if !self.rows[index].needs_path_resolution_refresh() {
+            return;
+        }
+        let priority = self.visible_position_for_row_index(index).is_some()
+            || (self.rows[index].selected && matches!(self.state.active_tab, ResultTab::Paths));
+        let state = &mut self.path_resolution_refresh_state;
+        let queue_was_empty =
+            state.pending_priority_row_ids.is_empty() && state.pending_backlog_row_ids.is_empty();
+        if priority {
+            state.pending_backlog_row_ids.remove(&row_id);
+            state.pending_priority_row_ids.insert(row_id);
+        } else {
+            state.pending_priority_row_ids.remove(&row_id);
+            state.pending_backlog_row_ids.insert(row_id);
+        }
+        if !queue_was_empty {
+            return;
+        }
+        let view = cx.entity();
+        let window_handle = self.window_handle;
+        cx.defer(move |cx| {
+            let _ = window_handle.update(cx, |_, window, cx| {
+                view.update(cx, |shell, cx| {
+                    if !shell.path_resolution_refresh_state.debounce_pending {
+                        shell.schedule_path_resolution_refresh(window, cx);
+                    }
+                });
+            });
+        });
+    }
+
     pub(super) fn queue_path_resolution_backlog_for_row_id(
         &mut self,
         row_id: u64,
@@ -673,7 +709,6 @@ impl GuiShell {
                     row_id: id,
                     revision: row.path_resolution_revision,
                     scene_path: row.path.clone(),
-                    scene_workspace_root: row.scene_workspace_root.clone(),
                     effective_values,
                 });
             }

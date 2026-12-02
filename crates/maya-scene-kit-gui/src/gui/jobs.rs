@@ -403,7 +403,7 @@ impl GuiShell {
             {
                 self.rows[row_index].mark_analysis_stale();
             }
-            self.refresh_row_path_resolution_state(row_index);
+            self.request_path_resolution_refresh(transition.row_id, cx);
         }
         self.refresh_file_table(cx);
         self.persist();
@@ -481,14 +481,6 @@ impl GuiShell {
         self.rows
             .iter()
             .any(|row| matches!(row.busy, Some((RowOperation::Save, _))))
-    }
-
-    pub(super) fn refresh_row_path_resolution_state(&mut self, row_index: usize) {
-        let Some(row) = self.rows.get_mut(row_index) else {
-            return;
-        };
-        row.refresh_scene_workspace_root();
-        row.refresh_path_resolution_cache();
     }
 
     pub(super) fn visible_row_indices(&self) -> Vec<usize> {
@@ -829,7 +821,8 @@ impl GuiShell {
                 RowOperation::Clean | RowOperation::DeleteOwnerNodes
             ) {
                 shell.rows[index].rollback_restage();
-                shell.refresh_row_path_resolution_state(index);
+                shell.rows[index].invalidate_path_resolution_state();
+                shell.request_path_resolution_refresh(row_id, cx);
             }
             shell.rows[index].status = FileStatus::Error(message.clone());
             if matches!(operation, RowOperation::Analyze) {
@@ -1075,7 +1068,8 @@ impl GuiShell {
                 shell.rows[index].replace_artifact_generation = None;
                 shell.rows[index].status = FileStatus::Dirty;
                 shell.rows[index].sync_findings_count();
-                shell.refresh_row_path_resolution_state(index);
+                shell.rows[index].invalidate_path_resolution_state();
+                shell.request_path_resolution_refresh(row_id, cx);
                 shell.record_job(
                     operation_key(operation),
                     shell.rows[index].path.clone(),
@@ -1157,7 +1151,8 @@ impl GuiShell {
                     ))
                 });
                 shell.rows[index].sync_findings_count();
-                shell.refresh_row_path_resolution_state(index);
+                shell.rows[index].invalidate_path_resolution_state();
+                shell.request_path_resolution_refresh(row_id, cx);
                 shell.record_job(
                     operation_key(operation),
                     shell.rows[index].path.clone(),

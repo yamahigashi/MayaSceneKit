@@ -1427,6 +1427,7 @@ impl SceneRow {
         self.audit_generation += 1;
     }
 
+    #[cfg(test)]
     fn refresh_scene_workspace_root(&mut self) {
         self.scene_workspace_root = find_scene_workspace_root(&self.path);
     }
@@ -1437,6 +1438,7 @@ impl SceneRow {
         self.refresh_missing_path_count_cache();
     }
 
+    #[cfg(test)]
     fn path_resolution_input(&self) -> Option<path::background::PathResolutionRefreshInput> {
         let report = self.display_paths_report()?;
         let effective_values = report
@@ -1452,11 +1454,11 @@ impl SceneRow {
             row_id: self.id,
             revision: self.path_resolution_revision,
             scene_path: self.path.clone(),
-            scene_workspace_root: self.scene_workspace_root.clone(),
             effective_values,
         })
     }
 
+    #[cfg(test)]
     fn refresh_path_resolution_cache(&mut self) {
         let Some(input) = self.path_resolution_input() else {
             self.invalidate_path_resolution_state();
@@ -1464,7 +1466,7 @@ impl SceneRow {
         };
         self.path_resolution_cache = path::background::resolve_path_cache_entries(
             &input.scene_path,
-            input.scene_workspace_root.as_deref(),
+            self.scene_workspace_root.as_deref(),
             input.effective_values,
             &mut SceneResourceResolver::new(),
         );

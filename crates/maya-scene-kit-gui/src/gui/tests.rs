@@ -17255,3 +17255,170 @@ fn search_walk_uses_same_captured_styles_and_roots_as_inline_apply(cx: &mut Test
         assert_eq!(actual, expected);
     });
 }
+
+#[gpui::test]
+fn edited_hidden_row_recovers_missing_count_after_each_history_change(cx: &mut TestAppContext) {
+    use super::{PathEntryState, path::background::RESOLVED_ENTRIES};
+    let dir = tempdir().unwrap();
+    let scene = dir.path().join("TestScene.ma");
+    fs::write(dir.path().join("Sample.tx"), "").unwrap();
+    fs::write(dir.path().join("workspace.mel"), "").unwrap();
+    let mut row = example_path_row(&scene, &[Path::new("Example.tx"), Path::new("Sample.tx")]);
+    row.refresh_path_resolution_cache();
+    let (shell, visual_cx) = open_test_shell(cx);
+    shell.update_in(visual_cx, |shell, _, cx| {
+        shell.state = test_state(dir.path(), "Excluded");
+        shell.replace_rows(vec![row]);
+        shell.refresh_file_table(cx);
+        assert!(shell.visible_rows.is_empty());
+    });
+    for step in 0..3 {
+        let before = RESOLVED_ENTRIES.get();
+        shell.update_in(visual_cx, |shell, window, cx| {
+            match step {
+                0 => {
+                    shell
+                        .apply_path_override_updates(
+                            vec![(0, BTreeMap::from([(0, "Sample.tx".into())]))],
+                            window,
+                            cx,
+                        )
+                        .unwrap();
+                }
+                1 => shell.run_menu_undo(cx),
+                _ => shell.run_menu_redo(cx),
+            }
+            let row = &shell.rows[0];
+            assert!(matches!(row.path_entry_state(0), PathEntryState::Pending));
+            assert!(matches!(row.path_entry_state(1), PathEntryState::Known(_)));
+            assert_eq!(row.missing_path_count(), None);
+            assert!(
+                shell
+                    .path_resolution_refresh_state
+                    .pending_backlog_row_ids
+                    .contains(&1)
+            );
+        });
+        visual_cx.run_until_parked();
+        assert_eq!(RESOLVED_ENTRIES.get(), before);
+        visual_cx
+            .executor()
+            .advance_clock(Duration::from_millis(50));
+        visual_cx.run_until_parked();
+        shell.update_in(visual_cx, |shell, _, _| {
+            assert_eq!(
+                shell.rows[0].missing_path_count(),
+                Some(usize::from(step == 1))
+            );
+            assert_eq!(RESOLVED_ENTRIES.get(), before + 1);
+        });
+    }
+}
+
+#[gpui::test]
+fn completed_jobs_queue_all_path_entries(cx: &mut TestAppContext) {
+    use super::path::background::RESOLVED_ENTRIES;
+    let dir = tempdir().unwrap();
+    let scene = dir.path().join("TestScene.ma");
+    let mut row = example_path_row(&scene, &[Path::new("Example.tx")]);
+    row.refresh_path_resolution_cache();
+    let (shell, visual_cx) = open_test_shell(cx);
+    shell.update_in(visual_cx, |shell, _, cx| {
+        shell.state = test_state(dir.path(), "Excluded");
+        shell.replace_rows(vec![row]);
+        shell.refresh_file_table(cx);
+    });
+    for step in 0..3 {
+        let before = RESOLVED_ENTRIES.get();
+        shell.update_in(visual_cx, |shell, window, cx| {
+            match step {
+                0 => shell.deliver_job_result_for_test(
+                    1,
+                    RowOperation::Clean,
+                    staged_clean_result(&scene, "ExampleScript"),
+                    None,
+                    window,
+                    cx,
+                ),
+                1 => {
+                    shell.rows[0].remember_restage();
+                    let job = shell.next_row_job_id();
+                    shell.rows[0].busy = Some((RowOperation::Clean, job));
+                    shell.mark_error((1, job), RowOperation::Clean, None, "Example", window, cx);
+                }
+                _ => shell.deliver_job_result_for_test(
+                    1,
+                    RowOperation::Save,
+                    RowJobResult::Save {
+                        promotion: SavePromotion::Unanalyzed,
+                        observation_error: None,
+                        saved_paths_report: shell.rows[0].paths_report.clone(),
+                        replace_changes: None,
+                        replace_preview: None,
+                        audit_file_state: GuiFileState::read(&scene).ok(),
+                        output_path: scene.clone(),
+                    },
+                    None,
+                    window,
+                    cx,
+                ),
+            }
+            assert_eq!(shell.rows[0].missing_path_count(), None);
+            assert!(
+                shell
+                    .path_resolution_refresh_state
+                    .pending_backlog_row_ids
+                    .contains(&1)
+            );
+        });
+        visual_cx.run_until_parked();
+        assert_eq!(RESOLVED_ENTRIES.get(), before);
+        visual_cx
+            .executor()
+            .advance_clock(Duration::from_millis(50));
+        visual_cx.run_until_parked();
+        shell.update_in(visual_cx, |shell, _, _| {
+            assert_eq!(shell.rows[0].missing_path_count(), Some(1))
+        });
+    }
+}
+
+#[gpui::test]
+fn rescan_refreshes_only_rows_with_a_changed_workspace_root(cx: &mut TestAppContext) {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("workspace.mel"), "").unwrap();
+    let nested = dir.path().join("Sample");
+    fs::create_dir(&nested).unwrap();
+    let mut changed = example_path_row(&nested.join("TestScene.ma"), &[Path::new("Example.tx")]);
+    let mut kept = example_path_row(&dir.path().join("Example.ma"), &[Path::new("Sample.tx")]);
+    kept.id = 2;
+    changed.refresh_path_resolution_cache();
+    kept.refresh_path_resolution_cache();
+    fs::write(nested.join("workspace.mel"), "").unwrap();
+    let (shell, visual_cx) = open_test_shell(cx);
+    let release =
+        super::path::background::hold_path_task(super::path::background::PathTaskKind::ResolveFast);
+    shell.update_in(visual_cx, |shell, window, cx| {
+        shell.state = test_state(dir.path(), "Excluded");
+        shell.state.analysis_cache_enabled = false;
+        shell.replace_rows(vec![changed, kept]);
+        shell.rescan_workspace_with_current_settings(window, cx);
+    });
+    visual_cx.run_until_parked();
+    shell.update_in(visual_cx, |shell, _, _| {
+        let changed = &shell.rows[shell.index_of_row_id(1).unwrap()];
+        assert_eq!(changed.scene_workspace_root.as_ref(), Some(&nested));
+        assert_eq!(changed.missing_path_count(), None);
+        assert!(
+            shell
+                .path_resolution_refresh_state
+                .pending_backlog_row_ids
+                .contains(&1)
+        );
+        assert_eq!(
+            shell.rows[shell.index_of_row_id(2).unwrap()].missing_path_count(),
+            Some(1)
+        );
+    });
+    release();
+}
