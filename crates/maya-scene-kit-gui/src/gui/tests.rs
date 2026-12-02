@@ -17492,11 +17492,11 @@ fn collect_background_preserves_edits_and_row_identity(cx: &mut TestAppContext) 
                 skipped: 2
             })
         ));
-        assert!(
-            shell.state.job_history[0]
+        assert!(shell.state.job_history.iter().any(|entry| {
+            entry
                 .summary
                 .contains("4 file(s) copied, 0 reused, 2 path(s) staged")
-        );
+        }));
     });
 }
 

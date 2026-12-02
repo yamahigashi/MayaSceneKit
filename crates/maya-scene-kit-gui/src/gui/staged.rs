@@ -196,6 +196,28 @@ pub(super) struct RestageRollback {
     artifact_current: bool,
 }
 
+#[derive(Clone, Default)]
+pub(super) struct PendingReplaceEdits {
+    batch: Option<std::rc::Rc<std::cell::RefCell<Option<ReplaceEditBatch>>>>,
+}
+
+struct ReplaceEditBatch {
+    revisions: Vec<u64>,
+    rollback: RestageRollback,
+}
+
+impl PendingReplaceEdits {
+    pub(super) fn is_pending(&self) -> bool {
+        self.batch
+            .as_ref()
+            .is_some_and(|batch| batch.borrow().is_some())
+    }
+
+    fn finish(&mut self) -> Option<ReplaceEditBatch> {
+        self.batch.take()?.borrow_mut().take()
+    }
+}
+
 impl SceneRow {
     pub(super) fn remember_restage(&mut self) {
         if self.restage_rollback.is_none() {
@@ -206,6 +228,38 @@ impl SceneRow {
                 artifact_current: self.replace_artifact_is_current(),
             });
         }
+    }
+
+    pub(super) fn begin_replace_check(&mut self, revision: u64) {
+        if let Some(batch) = &self.unchecked_replace_edits.batch
+            && let Some(pending) = batch.borrow_mut().as_mut()
+        {
+            pending.revisions.push(revision);
+            return;
+        }
+        self.remember_restage();
+        let batch = ReplaceEditBatch {
+            revisions: vec![revision],
+            rollback: self
+                .restage_rollback
+                .take()
+                .expect("remembered replace state"),
+        };
+        self.unchecked_replace_edits.batch =
+            Some(std::rc::Rc::new(std::cell::RefCell::new(Some(batch))));
+    }
+
+    pub(super) fn confirm_replace_check(&mut self) {
+        self.unchecked_replace_edits.finish();
+    }
+
+    pub(super) fn reject_replace_check(&mut self) -> Vec<u64> {
+        let Some(batch) = self.unchecked_replace_edits.finish() else {
+            return Vec::new();
+        };
+        self.restage_rollback = Some(batch.rollback);
+        self.rollback_restage();
+        batch.revisions
     }
 
     pub(super) fn rollback_restage(&mut self) {

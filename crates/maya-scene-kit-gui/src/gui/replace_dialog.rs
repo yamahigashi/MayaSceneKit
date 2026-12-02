@@ -452,32 +452,6 @@ impl GuiShell {
                 rejected.skipped += 1;
                 continue;
             }
-            let replacements = merged
-                .iter()
-                .filter_map(|(index, value)| {
-                    cached
-                        .report
-                        .entries
-                        .get(*index)
-                        .map(|entry| PathReplaceOverride {
-                            entry_index: *index,
-                            before_value: entry.value.clone(),
-                            after_value: value.clone(),
-                        })
-                })
-                .collect::<Vec<_>>();
-            let options = self.scene_materialize_options(OperationMode::Forensic);
-            if let Err(error) = preview_replace_scene_paths_with_overrides_in_report_with_options(
-                &cached.report,
-                &replacements,
-                &options,
-            ) {
-                if !self.reject_changed_report_source(row_id, &error, cx) {
-                    self.report_edit_detail(error.to_string());
-                }
-                rejected.skipped += 1;
-                continue;
-            }
             if self.rows[index].paths_report.is_none() {
                 self.rows[index].paths_report = Some(cached.report.clone());
             }

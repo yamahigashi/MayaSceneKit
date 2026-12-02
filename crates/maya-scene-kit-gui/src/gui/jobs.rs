@@ -307,6 +307,27 @@ impl GuiShell {
         }
     }
 
+    pub(super) fn discard_unchecked_replace_history(&mut self, row_id: u64, revisions: &[u64]) {
+        let discard = |entry: &mut GuiEditHistoryEntry| {
+            entry.transitions.retain(|edit| {
+                edit.row_id != row_id || !revisions.contains(&edit.after.replace_revision)
+            });
+            !entry.transitions.is_empty()
+        };
+        self.undo_stack.retain_mut(discard);
+        self.redo_stack.retain_mut(discard);
+        for entry in self.completed_edit_history.values_mut() {
+            if entry.as_mut().is_some_and(|entry| !discard(entry)) {
+                *entry = None;
+            }
+        }
+        for transaction in self.pending_edit_transactions.values_mut() {
+            transaction
+                .successful_after_states
+                .retain(|id, state| *id != row_id || !revisions.contains(&state.replace_revision));
+        }
+    }
+
     pub(super) fn prune_edit_history_for_row_ids(&mut self, row_ids: &[u64]) {
         if row_ids.is_empty() {
             return;
@@ -820,7 +841,12 @@ impl GuiShell {
                 operation,
                 RowOperation::Clean | RowOperation::DeleteOwnerNodes
             ) {
-                shell.rows[index].rollback_restage();
+                if shell.rows[index].unchecked_replace_edits.is_pending() {
+                    let revisions = shell.rows[index].reject_replace_check();
+                    shell.discard_unchecked_replace_history(row_id, &revisions);
+                } else {
+                    shell.rows[index].rollback_restage();
+                }
                 shell.rows[index].invalidate_path_resolution_state();
                 shell.request_path_resolution_refresh(row_id, cx);
             }
@@ -894,6 +920,9 @@ impl GuiShell {
             return;
         };
 
+        if matches!(operation, RowOperation::Clean | RowOperation::DeleteOwnerNodes) {
+            shell.rows[index].confirm_replace_check();
+        }
         shell.rows[index].restage_rollback = None;
         shell.rows[index].display_audit_plan_fingerprint = Some(shell.audit_plan_fingerprint.clone());
         match result {
@@ -1677,7 +1706,14 @@ impl GuiShell {
             |shell, targets, cx| {
                 let backup_location = shell.state.backup_location;
                 let mut missing = 0;
+                let mut waiting = false;
                 for index in targets {
+                    if shell.rows[index].unchecked_replace_edits.is_pending() {
+                        let message = shell.i18n().text("banner.save_waiting_for_edit_check");
+                        shell.record_job(operation_key(RowOperation::Save), shell.rows[index].path.clone(), None, message, true);
+                        waiting = true;
+                        continue;
+                    }
                     let Some(path) = shell.save_target_path_for_row(index) else {
                         let message = shell.i18n().text("banner.missing_staged_artifact");
                         shell.rows[index].status = FileStatus::Error(message.clone());
@@ -1781,6 +1817,10 @@ impl GuiShell {
                     })
                 },
             );
+                    cx.notify();
+                }
+                if waiting {
+                    shell.report_edit_detail(shell.i18n().text("banner.save_waiting_for_edit_check"));
                     cx.notify();
                 }
                 if missing > 0 {

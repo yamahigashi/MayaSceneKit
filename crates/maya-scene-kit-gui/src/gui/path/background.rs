@@ -19,6 +19,7 @@ pub(in crate::gui) enum PathTaskKind {
     PickFile,
     Collect,
     CollectDialogCheck,
+    EditCheck,
 }
 
 pub(in crate::gui) fn resolution_lane(value: &str) -> PathTaskKind {

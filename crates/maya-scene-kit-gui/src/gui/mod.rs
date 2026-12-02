@@ -41,8 +41,7 @@ use maya_scene_kit_edit::scene::{
     PathReplaceMode, PathReplaceOverride, PathReplacePreview, PathReplaceRule,
     PathReplaceStageResult, SceneEditIntent, SceneEditPlan, StagedSceneArtifact,
     clean_target_for_execution_origin, collect_raw_chunks,
-    preview_replace_scene_path_candidates_in_report_with_options,
-    preview_replace_scene_paths_with_overrides_in_report_with_options, save_staged_artifact,
+    preview_replace_scene_path_candidates_in_report_with_options, save_staged_artifact,
     stage_maya_ascii_with_options, stage_replace_scene_paths_with_overrides_in_report_with_options,
     stage_scene_edit_plan_with_options,
 };
@@ -547,6 +546,8 @@ struct RowEditTransition {
 
 #[derive(Clone)]
 struct SceneRowEditState {
+    replace_revision: u64,
+    unchecked_replace_edits: staged::PendingReplaceEdits,
     audit_report: Option<AuditReport>,
     audit_file_state: Option<GuiFileState>,
     status: FileStatus,
@@ -894,6 +895,7 @@ struct SceneRow {
     replace_artifact_generation: Option<u64>,
     staged: Staged,
     restage_rollback: Option<RestageRollback>,
+    unchecked_replace_edits: staged::PendingReplaceEdits,
     applied_replace_preview: Option<PathReplacePreview>,
 }
 
@@ -1429,6 +1431,7 @@ impl SceneRow {
             replace_changes: None,
             staged: Staged::None,
             restage_rollback: None,
+            unchecked_replace_edits: Default::default(),
             applied_replace_preview: None,
             audit_plan_fingerprint: None,
             path_resolution_cache: BTreeMap::new(),
@@ -1737,6 +1740,8 @@ impl SceneRow {
 
     fn edit_state(&self) -> SceneRowEditState {
         SceneRowEditState {
+            replace_revision: self.replace_generation,
+            unchecked_replace_edits: self.unchecked_replace_edits.clone(),
             audit_report: self.audit_report.clone(),
             audit_file_state: self.audit_file_state,
             status: self.status.clone(),
@@ -1755,6 +1760,8 @@ impl SceneRow {
         self.status = state.status.clone();
         self.findings = state.findings;
         self.staged = state.staged.clone();
+        self.unchecked_replace_edits = state.unchecked_replace_edits.clone();
+        self.restage_rollback = None;
         self.applied_replace_preview = state.applied_replace_preview.clone();
         self.replace_changes = state.replace_changes.clone();
         self.audit_plan_fingerprint = state.audit_plan_fingerprint.clone();

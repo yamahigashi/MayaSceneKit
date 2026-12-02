@@ -2637,3 +2637,214 @@ fn unknown_findings_sort_last_in_both_directions() {
         );
     }
 }
+
+fn hold_edit_check() -> impl FnOnce() {
+    use crate::gui::path::background::{PathTaskKind, hold_path_task};
+    hold_path_task(PathTaskKind::EditCheck)
+}
+
+#[gpui::test]
+fn edit_check_follows_inline_edit_and_bulk_conversion(cx: &mut TestAppContext) {
+    for bulk in [false, true] {
+        let directory = tempdir().unwrap();
+        fs::write(directory.path().join("workspace.mel"), "// Example").unwrap();
+        fs::create_dir_all(directory.path().join("asset/example")).unwrap();
+        fs::write(directory.path().join("asset/example/file.tx"), "Sample").unwrap();
+        let path = directory.path().join("Example.ma");
+        write_mutation_scene(&path);
+        let (shell, visual_cx) = open_test_shell(cx);
+        let release = hold_edit_check();
+        shell.update_in(visual_cx, |shell, window, cx| {
+            let mut row = mutation_row(1, &path);
+            row.refresh_path_resolution_cache();
+            shell.replace_rows(vec![row]);
+            if bulk {
+                shell.convert_path_targets_to_absolute(vec![(1, 0)], window, cx);
+            } else {
+                shell.begin_path_edit(vec![(1, 0)], window, cx);
+                shell.path_edit_input.update(cx, |input, cx| {
+                    input.set_value("asset/sample/file.tx", window, cx)
+                });
+                shell.apply_path_edit(window, cx);
+            }
+        });
+        visual_cx.run_until_parked();
+        shell.read_with(visual_cx, |shell, _| {
+            assert!(shell.rows[0].dirty());
+            assert_eq!(shell.rows[0].staged.overrides().len(), 1);
+            assert_eq!(shell.undo_stack.len(), 1);
+            assert!(shell.rows[0].replace_preview().is_none());
+            assert!(shell.rows[0].staged.artifact().is_none());
+            assert!(
+                !shell
+                    .state
+                    .job_history
+                    .iter()
+                    .any(|job| job.operation == "replace-inline")
+            );
+        });
+        release();
+        visual_cx.run_until_parked();
+        shell.update_in(visual_cx, |shell, _, cx| {
+            assert!(shell.rows[0].replace_preview().is_some());
+            assert!(shell.rows[0].replace_artifact_is_current());
+            assert!(shell.state.job_history.iter().any(
+                |job| job.operation == "replace-inline" && job.summary == "1 match(es) staged"
+            ));
+            shell.run_menu_undo(cx);
+            shell.run_menu_redo(cx);
+        });
+        visual_cx.run_until_parked();
+        shell.read_with(visual_cx, |shell, _| {
+            assert!(shell.rows[0].replace_preview().is_some())
+        });
+    }
+}
+
+#[gpui::test]
+fn edit_check_takes_back_only_the_failed_row(cx: &mut TestAppContext) {
+    for removed in [false, true] {
+        let directory = tempdir().unwrap();
+        let first = directory.path().join("Example.ma");
+        let second = directory.path().join("Sample.ma");
+        write_mutation_scene(&first);
+        write_mutation_scene(&second);
+        let (shell, visual_cx) = open_test_shell(cx);
+        let release = hold_edit_check();
+        let before = shell.update_in(visual_cx, |shell, window, cx| {
+            shell.replace_rows(vec![mutation_row(1, &first), mutation_row(2, &second)]);
+            let before = shell.rows[0].staged.clone();
+            if removed {
+                fs::remove_file(&first).unwrap();
+            } else {
+                fs::write(&first, "// Example changed").unwrap();
+            }
+            prepare_mutation_replace_dialog(shell, window, cx);
+            shell.apply_replace_dialog(window, cx);
+            assert!(shell.replace_dialog.is_none());
+            assert!(shell.rows.iter().all(|row| row.dirty()));
+            before
+        });
+        visual_cx.run_until_parked();
+        release();
+        visual_cx.run_until_parked();
+        shell.update_in(visual_cx, |shell, window, cx| {
+            assert!(shell.rows[0].staged.same_as(&before));
+            assert!(!shell.rows[0].dirty());
+            assert!(matches!(shell.rows[0].status, FileStatus::Error(_)));
+            let banner = mutation_banner(shell);
+            if removed {
+                assert!(
+                    matches!(
+                        &shell.status_message,
+                        Some(BannerMessage::InlinePathEditFailed(_))
+                    ),
+                    "{banner}"
+                );
+            } else {
+                assert!(banner.contains(&shell.i18n().text("banner.edit_requires_reanalysis")));
+            }
+            assert!(shell.rows[1].replace_artifact_is_current());
+            assert_eq!(shell.undo_stack.len(), 1);
+            assert_eq!(shell.undo_stack[0].transitions.len(), 1);
+            assert_eq!(shell.undo_stack[0].transitions[0].row_id, 2);
+            shell.rows[1].selected = false;
+            shell.run_save_selected(window, cx);
+        });
+        visual_cx.run_until_parked();
+        if removed {
+            assert!(!first.exists());
+        } else {
+            assert_eq!(fs::read_to_string(first).unwrap(), "// Example changed");
+        }
+    }
+}
+
+#[gpui::test]
+fn edit_check_confirms_or_discards_consecutive_updates(cx: &mut TestAppContext) {
+    for changed in [false, true] {
+        let directory = tempdir().unwrap();
+        let path = directory.path().join("Example.ma");
+        write_mutation_scene(&path);
+        let (shell, visual_cx) = open_test_shell(cx);
+        let release = hold_edit_check();
+        let previous = shell.update_in(visual_cx, |shell, window, cx| {
+            shell.replace_rows(vec![mutation_row(1, &path)]);
+            let previous = shell.rows[0].staged.clone();
+            for value in ["asset/sample/first.tx", "asset/sample/second.tx"] {
+                shell
+                    .apply_path_override_updates(
+                        vec![(0, BTreeMap::from([(0, value.into())]))],
+                        window,
+                        cx,
+                    )
+                    .unwrap();
+            }
+            assert_eq!(shell.undo_stack.len(), 2);
+            previous
+        });
+        visual_cx.run_until_parked();
+        shell.read_with(visual_cx, |shell, _| {
+            assert!(shell.rows[0].replace_preview().is_none())
+        });
+        if changed {
+            fs::write(&path, "// Example changed").unwrap();
+        }
+        release();
+        visual_cx.run_until_parked();
+        shell.read_with(visual_cx, |shell, _| {
+            if changed {
+                assert!(shell.rows[0].staged.same_as(&previous));
+                assert!(shell.undo_stack.is_empty());
+            } else {
+                assert_eq!(shell.undo_stack.len(), 2);
+                assert!(shell.rows[0].replace_artifact_is_current());
+            }
+        });
+    }
+}
+
+#[gpui::test]
+fn edit_check_defers_save_only_for_the_unchecked_row(cx: &mut TestAppContext) {
+    let directory = tempdir().unwrap();
+    let first = directory.path().join("Example.ma");
+    let second = directory.path().join("Sample.ma");
+    write_mutation_scene(&first);
+    write_mutation_scene(&second);
+    let original = fs::read(&first).unwrap();
+    let (shell, visual_cx) = open_test_shell(cx);
+    let edit = BTreeMap::from([(0, "asset/sample/file.tx".to_string())]);
+    shell.update_in(visual_cx, |shell, window, cx| {
+        shell.state = test_state(directory.path(), "");
+        shell.state.workspace_auto_analyze = false;
+        shell.replace_rows(vec![mutation_row(1, &first), mutation_row(2, &second)]);
+        shell
+            .apply_path_override_updates(vec![(1, edit.clone())], window, cx)
+            .unwrap();
+    });
+    visual_cx.run_until_parked();
+    let release = hold_edit_check();
+    shell.update_in(visual_cx, |shell, window, cx| {
+        shell
+            .apply_path_override_updates(vec![(0, edit)], window, cx)
+            .unwrap();
+        let status = shell.rows[0].status.clone();
+        shell.run_save_selected(window, cx);
+        assert!(shell.rows[0].status == status);
+        assert!(shell.rows[0].dirty());
+        assert!(
+            mutation_banner(shell)
+                .contains(&shell.i18n().text("banner.save_waiting_for_edit_check"))
+        );
+    });
+    visual_cx.run_until_parked();
+    assert_eq!(fs::read(&first).unwrap(), original);
+    assert_ne!(fs::read(&second).unwrap(), original);
+    release();
+    visual_cx.run_until_parked();
+    shell.update_in(visual_cx, |shell, window, cx| {
+        shell.run_save_selected(window, cx)
+    });
+    visual_cx.run_until_parked();
+    assert_eq!(fs::read(first).unwrap(), fs::read(second).unwrap());
+}

@@ -342,15 +342,17 @@ impl GuiShell {
         }
 
         let options = self.scene_materialize_options(OperationMode::Forensic);
+        let work = spawn_path_background(
+            cx.background_executor(),
+            PathTaskKind::EditCheck,
+            move || {
+                stage_replace_scene_paths_with_overrides_in_report_with_options(
+                    &report, &overrides, &options,
+                )
+            },
+        );
         cx.spawn(async move |view, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    stage_replace_scene_paths_with_overrides_in_report_with_options(
-                        &report, &overrides, &options,
-                    )
-                })
-                .await;
+            let result = work.await;
             let _ = view.update(cx, |shell, cx| {
                 shell.apply_replace_artifact_result(row_id, revision, result, cx);
                 shell.refresh_file_table(cx);
@@ -380,6 +382,22 @@ impl GuiShell {
         if !self.admit_mutation(row_id, RowMutation::ReplaceArtifact, cx) {
             return;
         }
+        let pending = self.rows[index].unchecked_replace_edits.is_pending();
+        if pending {
+            if let Err(error) = &result {
+                let unchecked = self.rows[index].reject_replace_check();
+                self.discard_unchecked_replace_history(row_id, &unchecked);
+                self.request_path_resolution_refresh(row_id, cx);
+                if !self.reject_changed_report_source(row_id, error, cx) {
+                    let message = error.to_string();
+                    self.rows[index].status = FileStatus::Error(message.clone());
+                    self.status_message = Some(BannerMessage::InlinePathEditFailed(message));
+                }
+                cx.notify();
+                return;
+            }
+            self.rows[index].confirm_replace_check();
+        }
         if let Err(error) = &result
             && self.reject_changed_report_source(row_id, error, cx)
         {
@@ -395,10 +413,20 @@ impl GuiShell {
         match result {
             Ok(staged) => {
                 let summary = replace_skip_summary(Some(&staged.changes));
+                let job = pending.then(|| {
+                    let mut message = format!("{} match(es) staged", staged.preview.matched_count);
+                    if staged.preview.applied_count != staged.preview.matched_count {
+                        message.push_str(&format!(" ({} applied)", staged.preview.applied_count));
+                    }
+                    (row.path.clone(), message)
+                });
                 row.replace_changes = Some(staged.changes);
                 *preview = Some(staged.preview);
                 *artifact = Some(staged.artifact);
                 row.replace_artifact_generation = Some(revision);
+                if let Some((path, message)) = job {
+                    self.record_job("replace-inline", path, None, message, false);
+                }
                 if let Some(summary) = summary {
                     self.report_edit_detail(summary);
                 }
@@ -1050,7 +1078,7 @@ impl GuiShell {
             .filter_map(|(index, _)| self.rows.get(*index).map(|row| row.id))
             .collect::<Vec<_>>();
         let (indices, rejected) = self.mutation_targets(row_ids, RowMutation::PathEdit);
-        let mut skipped = rejected.busy_count();
+        let skipped = rejected.busy_count();
         let planned_edits = planned_edits
             .into_iter()
             .filter(|(index, _)| indices.contains(index))
@@ -1064,55 +1092,22 @@ impl GuiShell {
         }
         let result = (|| {
             let path_order_snapshot = self.capture_path_order_snapshot();
-            let mut prepared_edits = Vec::with_capacity(planned_edits.len());
-            for (row_index, next_overrides) in planned_edits {
-                let Some(report) = self.rows[row_index].display_paths_report() else {
-                    return Err("missing path report for override update".to_string());
-                };
-                let staged_overrides = next_overrides
-                    .iter()
-                    .filter_map(|(ix, after_value)| {
-                        report.entries.get(*ix).map(|entry| PathReplaceOverride {
-                            entry_index: *ix,
-                            before_value: entry.value.clone(),
-                            after_value: after_value.clone(),
-                        })
-                    })
-                    .collect::<Vec<_>>();
-                let preview = if staged_overrides.is_empty() {
-                    None
-                } else {
-                    let options = self.scene_materialize_options(OperationMode::Forensic);
-                    match preview_replace_scene_paths_with_overrides_in_report_with_options(
-                        report,
-                        &staged_overrides,
-                        &options,
-                    ) {
-                        Ok(preview) => Some(preview),
-                        Err(error) => {
-                            if self.reject_changed_report_source(
-                                self.rows[row_index].id,
-                                &error,
-                                cx,
-                            ) {
-                                skipped += 1;
-                                continue;
-                            }
-                            return Err(error.to_string());
-                        }
-                    }
-                };
-
-                prepared_edits.push((row_index, next_overrides, preview));
+            for (row_index, overrides) in &planned_edits {
+                let report = self.rows[*row_index]
+                    .display_paths_report()
+                    .ok_or_else(|| "missing path report for override update".to_string())?;
+                if let Some(index) = overrides
+                    .keys()
+                    .find(|index| **index >= report.entries.len())
+                {
+                    return Err(format!("missing path entry {index} for override update"));
+                }
             }
-            if prepared_edits.is_empty() {
-                return Ok(skipped);
-            }
-            let row_indices = prepared_edits
+            let row_indices = planned_edits
                 .iter()
-                .map(|(row_index, _, _)| *row_index)
+                .map(|(row_index, _)| *row_index)
                 .collect::<Vec<_>>();
-            let requires_scene_edit_restaging = prepared_edits.iter().any(|(row_index, _, _)| {
+            let requires_scene_edit_restaging = planned_edits.iter().any(|(row_index, _)| {
                 let row = &self.rows[*row_index];
                 row.scene_edits_are_staged()
                     || !row.staged.clean().targets.is_empty()
@@ -1126,11 +1121,10 @@ impl GuiShell {
                 None
             };
             let mut inline_job_records = Vec::new();
-            for (row_index, next_overrides, preview) in prepared_edits {
+            for (row_index, next_overrides) in planned_edits {
                 let row_id = self.rows[row_index].id;
                 let row_path = self.rows[row_index].path.clone();
                 let mut revision = None;
-                let mut summary = "cleared".to_string();
                 let pending_clean_targets = self.rows[row_index].staged.clean().targets.clone();
                 let pending_path_owner_delete_targets =
                     self.rows[row_index].staged.owner_delete().targets.clone();
@@ -1138,13 +1132,16 @@ impl GuiShell {
                     || !pending_clean_targets.is_empty()
                     || !pending_path_owner_delete_targets.is_empty();
                 let row = &mut self.rows[row_index];
-                if restage_scene_edits {
-                    row.remember_restage();
-                }
-                row.replace_generation = row
+                let next_generation = row
                     .replace_generation
                     .checked_add(1)
                     .expect("replace generation exhausted");
+                if restage_scene_edits {
+                    row.remember_restage();
+                } else if !next_overrides.is_empty() {
+                    row.begin_replace_check(next_generation);
+                }
+                row.replace_generation = next_generation;
                 row.replace_artifact_generation = None;
                 row.applied_replace_preview = None;
                 row.replace_changes = None;
@@ -1153,24 +1150,21 @@ impl GuiShell {
                         *overrides = next_overrides;
                     }
                 } else {
-                    row.staged = match preview {
-                        Some(preview) => {
-                            summary = format!("{} match(es) staged", preview.matched_count);
-                            if preview.applied_count != preview.matched_count {
-                                summary.push_str(&format!(" ({} applied)", preview.applied_count));
-                            }
-                            revision = Some(row.replace_generation);
-                            Staged::Replace {
-                                source: row
-                                    .paths_report
-                                    .as_ref()
-                                    .and_then(|report| report.source.clone()),
-                                overrides: next_overrides,
-                                preview: Some(preview),
-                                artifact: None,
-                            }
+                    row.staged = if next_overrides.is_empty() {
+                        row.unchecked_replace_edits = Default::default();
+                        row.restage_rollback = None;
+                        Staged::None
+                    } else {
+                        revision = Some(row.replace_generation);
+                        Staged::Replace {
+                            source: row
+                                .paths_report
+                                .as_ref()
+                                .and_then(|report| report.source.clone()),
+                            overrides: next_overrides,
+                            preview: None,
+                            artifact: None,
                         }
-                        None => Staged::None,
                     };
                     row.status = if row.dirty() {
                         FileStatus::Dirty
@@ -1194,9 +1188,10 @@ impl GuiShell {
                         cx,
                     );
                 } else {
-                    inline_job_records.push((row_path, summary, false));
                     if let Some(revision) = revision {
                         self.spawn_replace_artifact_refresh(row_id, revision, cx);
+                    } else {
+                        inline_job_records.push((row_path, "cleared".to_string(), false));
                     }
                     if let Some(edit_sequence) = edit_sequence {
                         self.complete_edit_transaction_success(edit_sequence, row_id);
@@ -1370,6 +1365,7 @@ impl GuiShell {
             let row_path = self.rows[row_index].path.clone();
             let row = &mut self.rows[row_index];
             row.staged = Staged::None;
+            row.unchecked_replace_edits = Default::default();
             row.replace_changes = None;
             row.applied_replace_preview = None;
             row.replace_artifact_generation = None;
