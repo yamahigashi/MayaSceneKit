@@ -230,9 +230,22 @@ impl TableDelegate for PathTableDelegate {
                             .child(I18n::new(self.locale).text("label.path_checking")),
                     );
                 } else if let Some(indicator) =
-                    path_resolution_badge_indicator(row.resolution_badge)
+                    Self::path_resolution_badge_indicator(row.resolution_badge)
                 {
-                    cell = cell.child(indicator);
+                    if let Some(reason) = row.unresolved_reason.as_ref() {
+                        let text = helpers::unresolved_reason_text(reason, &I18n::new(self.locale));
+                        cell = cell.child(
+                            div()
+                                .id(("path-unresolved", row_ix))
+                                .child(indicator)
+                                .tooltip(move |window, cx| {
+                                    gpui_component::tooltip::Tooltip::new(text.clone())
+                                        .build(window, cx)
+                                }),
+                        );
+                    } else {
+                        cell = cell.child(indicator);
+                    }
                 }
                 cell.into_any_element()
             }
@@ -787,18 +800,25 @@ fn path_table_value_cell(
     cell
 }
 
-fn path_resolution_badge_indicator(
-    badge_kind: Option<PathResolutionBadge>,
-) -> Option<impl IntoElement> {
-    match badge_kind? {
-        PathResolutionBadge::Exists => {
-            Some(icon_badge(AppIconName::BadgeCheck, SUCCESS_SOFT, 0x256c2c))
-        }
-        PathResolutionBadge::Missing => Some(icon_badge(
-            AppIconName::FileQuestionMark,
-            ERROR_SOFT,
-            0x8a3a32,
-        )),
-        PathResolutionBadge::Unresolved => None,
+impl PathTableDelegate {
+    pub(in crate::gui) fn path_resolution_badge_indicator(
+        badge_kind: Option<PathResolutionBadge>,
+    ) -> Option<gpui::AnyElement> {
+        let indicator = match badge_kind? {
+            PathResolutionBadge::Exists => {
+                icon_badge(AppIconName::BadgeCheck, SUCCESS_SOFT, 0x256c2c).into_any_element()
+            }
+            PathResolutionBadge::Missing => {
+                icon_badge(AppIconName::FileQuestionMark, ERROR_SOFT, 0x8a3a32).into_any_element()
+            }
+            PathResolutionBadge::Unresolved => div()
+                .px_1p5()
+                .rounded_sm()
+                .bg(rgb(WARN_SOFT))
+                .text_color(rgb(0x8a6116))
+                .child("?")
+                .into_any_element(),
+        };
+        Some(indicator)
     }
 }

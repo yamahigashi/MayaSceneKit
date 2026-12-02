@@ -647,6 +647,27 @@ pub(super) fn build_job_history_log_lines(i18n: &I18n, entries: &[JobHistoryEntr
         .collect()
 }
 
+fn unresolved_reason_parts(reason: &ScenePathUnresolvedReason) -> (&'static str, &[String]) {
+    match reason {
+        ScenePathUnresolvedReason::NoBaseDirectory => ("label.path_no_base_directory", &[]),
+        ScenePathUnresolvedReason::EmptyRelativePath => ("label.path_empty_relative", &[]),
+        ScenePathUnresolvedReason::UndefinedVariables { names } => {
+            ("label.path_undefined_variables", names)
+        }
+        ScenePathUnresolvedReason::NotationNotExpandedOnThisPlatform => {
+            ("label.path_unsupported_notation", &[])
+        }
+        ScenePathUnresolvedReason::MultiLocationVariable { names } => {
+            ("label.path_multiple_locations", names)
+        }
+    }
+}
+
+pub(super) fn unresolved_reason_text(reason: &ScenePathUnresolvedReason, i18n: &I18n) -> String {
+    let (key, names) = unresolved_reason_parts(reason);
+    i18n.format(key, &[("names", names.join(", "))])
+}
+
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_path_table_model(
@@ -704,6 +725,7 @@ pub(super) fn build_path_table_model_with_order_snapshot(
         value_style: Option<ScenePathValueStyle>,
         dirty: bool,
         resolution_badge: Option<PathResolutionBadge>,
+        unresolved_reason: Option<ScenePathUnresolvedReason>,
         owner_deletable: bool,
         owner_deleted: bool,
         editable: bool,
@@ -719,15 +741,7 @@ pub(super) fn build_path_table_model_with_order_snapshot(
         .map(normalize_path_edit_targets)
         .collect::<BTreeSet<_>>();
     let mut group_order = Vec::<DedupPathGroup>::new();
-    let mut group_indices = BTreeMap::<
-        (
-            PathTypeFilter,
-            String,
-            Option<PathResolutionBadge>,
-            Option<PathBuf>,
-        ),
-        usize,
-    >::new();
+    let mut group_indices = BTreeMap::new();
 
     let normalized_query = search_query.trim().to_ascii_lowercase();
     let matches_query = |value: &str| {
@@ -786,6 +800,8 @@ pub(super) fn build_path_table_model_with_order_snapshot(
                 if !path_form_filter.contains(&path_form) {
                     continue;
                 }
+                let unresolved_reason =
+                    resolution.and_then(|entry| entry.unresolved_reason.as_ref());
                 if dedup {
                     let group_key = (
                         path_kind,
@@ -794,6 +810,7 @@ pub(super) fn build_path_table_model_with_order_snapshot(
                         resolution
                             .as_ref()
                             .and_then(|resolution| resolution.resolved_path.clone()),
+                        unresolved_reason.map(unresolved_reason_parts),
                     );
                     let node = format!("{} [{}]", entry.node_name, entry.node_type);
                     let group_ix = *group_indices.entry(group_key).or_insert_with(|| {
@@ -808,6 +825,7 @@ pub(super) fn build_path_table_model_with_order_snapshot(
                             value_style: Some(value_style),
                             dirty: false,
                             resolution_badge,
+                            unresolved_reason: unresolved_reason.cloned(),
                             owner_deletable: true,
                             owner_deleted: false,
                             editable: super::path_edit::path_value_edit_supported_for_entry(
@@ -851,6 +869,7 @@ pub(super) fn build_path_table_model_with_order_snapshot(
                         value_style: Some(value_style),
                         dirty: is_dirty,
                         resolution_badge,
+                        unresolved_reason: unresolved_reason.cloned(),
                         editable: super::path_edit::path_value_edit_supported_for_entry(
                             row,
                             entry_index,
@@ -895,6 +914,7 @@ pub(super) fn build_path_table_model_with_order_snapshot(
                     value_style: None,
                     dirty: false,
                     resolution_badge: None,
+                    unresolved_reason: None,
                     editable: false,
                     editing: false,
                     preview_only: true,
@@ -942,6 +962,7 @@ pub(super) fn build_path_table_model_with_order_snapshot(
                 value_style: group.value_style,
                 dirty: group.dirty,
                 resolution_badge: group.resolution_badge,
+                unresolved_reason: group.unresolved_reason,
                 editable: group.editable,
                 editing: active_path_edit == edit_targets,
                 preview_only: false,

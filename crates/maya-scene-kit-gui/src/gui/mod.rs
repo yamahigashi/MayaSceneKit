@@ -61,8 +61,8 @@ use maya_scene_kit_observe::scene::{
     evidence::{ExecutionOrigin, ExecutionSurfaceKind},
     find_scene_workspace_root, // path-io: scene-location
     paths::{
-        PathKind, ScenePathResolution, ScenePathResolutionStatus, ScenePathValueStyle,
-        ScenePathsReport,
+        PathKind, ScenePathResolution, ScenePathResolutionStatus, ScenePathUnresolvedReason,
+        ScenePathValueStyle, ScenePathsReport,
     },
 };
 use serde::Deserialize;
@@ -975,6 +975,7 @@ struct PathTableRow {
     value_style: Option<ScenePathValueStyle>,
     dirty: bool,
     resolution_badge: Option<PathResolutionBadge>,
+    unresolved_reason: Option<ScenePathUnresolvedReason>,
     editable: bool,
     editing: bool,
     preview_only: bool,

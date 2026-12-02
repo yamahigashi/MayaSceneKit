@@ -3350,6 +3350,7 @@ fn visible_path_selection_targets_only_returns_visible_rows() {
             value_style: None,
             dirty: false,
             resolution_badge: None,
+            unresolved_reason: None,
             editable: true,
             editing: false,
             preview_only: false,
@@ -3368,6 +3369,7 @@ fn visible_path_selection_targets_only_returns_visible_rows() {
             value_style: None,
             dirty: false,
             resolution_badge: None,
+            unresolved_reason: None,
             editable: true,
             editing: false,
             preview_only: false,
@@ -3386,6 +3388,7 @@ fn visible_path_selection_targets_only_returns_visible_rows() {
             value_style: None,
             dirty: false,
             resolution_badge: None,
+            unresolved_reason: None,
             editable: true,
             editing: false,
             preview_only: false,
@@ -17690,4 +17693,98 @@ fn collect_background_dialog_checks_latest_input(cx: &mut TestAppContext) {
         });
         assert!(!destination.exists());
     }
+}
+
+fn unresolved_model_rows(
+    rows: &[SceneRow],
+    workspace: &Path,
+    dedup: bool,
+) -> Vec<super::PathTableRow> {
+    build_path_table_model(
+        rows,
+        &(0..rows.len()).collect::<Vec<_>>(),
+        &test_state(workspace, ""),
+        None,
+        &BTreeSet::new(),
+        dedup,
+        "",
+        &default_path_type_filter(),
+        &default_path_form_filter(),
+        &default_path_resolution_filter(),
+        default_path_sort(),
+    )
+    .rows
+}
+
+#[test]
+fn unresolved_variable_row_explains_undefined_names() {
+    let workspace = tempdir().unwrap();
+    let row = variable_test_row(workspace.path(), "$SAMPLE_ROOT/Example.ma");
+    let rows = unresolved_model_rows(&[row], workspace.path(), false);
+    let reason = rows[0].unresolved_reason.as_ref().unwrap();
+    assert_eq!(
+        reason,
+        &super::ScenePathUnresolvedReason::UndefinedVariables {
+            names: vec!["SAMPLE_ROOT".into()]
+        }
+    );
+    let text = super::helpers::unresolved_reason_text(reason, &I18n::new(SupportedLocale::English));
+    assert!(text.contains("SAMPLE_ROOT"));
+}
+
+#[test]
+fn unresolved_grouping_preserves_distinct_cached_reasons() {
+    let first = tempdir().unwrap();
+    let second = tempdir().unwrap();
+    let mut rows = [
+        variable_test_row(first.path(), "$SAMPLE_ROOT/Example.ma"),
+        variable_test_row(second.path(), "$SAMPLE_ROOT/Example.ma"),
+    ];
+    rows[1].id = 2;
+    let grouped = unresolved_model_rows(&rows, first.path(), true);
+    assert_eq!(grouped.len(), 1);
+    assert_eq!(grouped[0].edit_targets, [(1, 0), (2, 0)]);
+    let different = super::ScenePathUnresolvedReason::MultiLocationVariable {
+        names: vec!["SAMPLE_ROOT".into()],
+    };
+    rows[1]
+        .path_resolution_cache
+        .get_mut(&0)
+        .unwrap()
+        .resolution
+        .unresolved_reason = Some(different.clone());
+    let split = unresolved_model_rows(&rows, first.path(), true);
+    assert_eq!(split.len(), 2);
+    assert!(
+        split
+            .iter()
+            .any(|row| row.unresolved_reason.as_ref() == Some(&different))
+    );
+}
+
+#[test]
+fn unresolved_relative_row_explains_missing_base_directory() {
+    let workspace = tempdir().unwrap();
+    let mut row = variable_test_row(workspace.path(), "Example.ma");
+    row.path_resolution_cache.get_mut(&0).unwrap().resolution = super::SceneResourceResolver::new()
+        .resolve_scene_path_value("Example.ma", &super::ScenePathResolutionContext::new());
+    let rows = unresolved_model_rows(&[row], workspace.path(), false);
+    let text = super::helpers::unresolved_reason_text(
+        rows[0].unresolved_reason.as_ref().unwrap(),
+        &I18n::new(SupportedLocale::English),
+    );
+    assert_eq!(
+        text,
+        "No workspace or scene directory is available for this relative path."
+    );
+}
+
+#[test]
+fn unresolved_badge_has_an_indicator() {
+    assert!(
+        super::PathTableDelegate::path_resolution_badge_indicator(Some(
+            PathResolutionBadge::Unresolved
+        ))
+        .is_some()
+    );
 }
