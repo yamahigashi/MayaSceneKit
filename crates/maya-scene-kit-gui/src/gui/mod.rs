@@ -414,6 +414,9 @@ struct AutoAnalyzeRefreshState {
 
 #[derive(Debug, Default)]
 struct PathResolutionRefreshState {
+    source_line_requests: BTreeSet<(u64, AuditReportIdentity)>,
+    #[cfg(test)]
+    source_line_tasks_started: usize,
     dialog_probe_in_flight: bool,
     collect_check_in_flight: bool,
     debounce_generation: u64,
@@ -694,7 +697,7 @@ struct AuditTableModel {
     rows: Vec<AuditTableRow>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum AuditReportIdentity {
     Analysis(u64),
     Staged(u64),
@@ -901,6 +904,7 @@ struct SceneRow {
     audit_source_lines: Option<Vec<Option<usize>>>,
     audit_file_state: Option<GuiFileState>,
     audit_generation: u64,
+    source_lines_unavailable: bool,
     display_audit_plan_fingerprint: Option<String>,
     staged_audit_recheck: Option<StagedAuditRecheck>,
     paths_report: Option<ScenePathsReport>,
@@ -1451,6 +1455,7 @@ impl SceneRow {
             audit_source_lines: None,
             audit_file_state: None,
             audit_generation: 0,
+            source_lines_unavailable: false,
             display_audit_plan_fingerprint: None,
             staged_audit_recheck: None,
             paths_report: None,
@@ -1471,10 +1476,21 @@ impl SceneRow {
     }
 
     fn set_audit_report(&mut self, report: Option<AuditReport>, file_state: Option<GuiFileState>) {
+        self.source_lines_unavailable = false;
         self.audit_source_lines = None;
         self.audit_report = report;
         self.audit_file_state = file_state;
         self.audit_generation += 1;
+    }
+
+    #[cfg(test)]
+    fn read_saved_source_lines(&mut self) {
+        let report = self.audit_report.as_ref().unwrap();
+        self.audit_source_lines = path::background::saved_scene_source_lines(
+            &self.path,
+            self.audit_file_state,
+            &report_source_starts(report).collect::<Vec<_>>(),
+        );
     }
 
     #[cfg(test)]
@@ -1913,6 +1929,37 @@ enum RowJobResult {
         output_path: PathBuf,
         audit_file_state: Option<GuiFileState>,
     },
+}
+
+impl GuiShell {
+    fn apply_source_line_answer(
+        &mut self,
+        request: (u64, AuditReportIdentity),
+        answer: Option<Vec<Option<usize>>>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self
+            .path_resolution_refresh_state
+            .source_line_requests
+            .remove(&request)
+        {
+            return;
+        }
+        let Some(&index) = self.row_id_to_index.get(&request.0) else {
+            return;
+        };
+        let row = &mut self.rows[index];
+        if AuditReportIdentity::Analysis(row.audit_generation) != request.1 {
+            return;
+        }
+        if let Some(lines) = answer {
+            row.audit_source_lines = Some(lines);
+            self.refresh_audit_table(cx);
+            cx.notify();
+        } else {
+            row.source_lines_unavailable = true;
+        }
+    }
 }
 
 mod allowlist_manager_dialog;

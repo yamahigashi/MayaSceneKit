@@ -25,7 +25,7 @@ pub(super) fn build_audit_result_rows(
                 let clean_target = clean_target_for_execution_origin(&surface.origin);
                 let clean_state = audit_row_clean_state(row, clean_target.as_ref());
                 let dirty = audit_item_dirty(row, clean_target.as_ref());
-                let source_line = audit_source_line(row, finding.surface_index, &surface.origin);
+                let source_line = audit_source_line(row, finding.surface_index);
                 out.push(AuditResultRow {
                     allowed: finding
                         .allowed_by
@@ -293,7 +293,7 @@ fn audit_item_dirty(row: &SceneRow, clean_target: Option<&ExecutionCleanTarget>)
     clean_target.is_some_and(|target| row.staged.clean().targets.contains(target))
 }
 
-fn source_line_breaks(bytes: &[u8]) -> Vec<usize> {
+pub(super) fn source_line_breaks(bytes: &[u8]) -> Vec<usize> {
     bytes
         .iter()
         .enumerate()
@@ -301,44 +301,30 @@ fn source_line_breaks(bytes: &[u8]) -> Vec<usize> {
         .collect()
 }
 
-fn report_source_lines(
+pub(super) fn report_source_starts(
     report: &AuditReport,
-    breaks: &[usize],
-    byte_len: usize,
-) -> Vec<Option<usize>> {
+) -> impl Iterator<Item = Option<usize>> + '_ {
     report
         .surfaces
         .iter()
-        .map(|surface| {
-            let start = surface.origin.source_range?.start;
+        .map(|surface| surface.origin.source_range.map(|range| range.start))
+}
+
+pub(super) fn report_source_lines(
+    starts: impl Iterator<Item = Option<usize>>,
+    breaks: &[usize],
+    byte_len: usize,
+) -> Vec<Option<usize>> {
+    starts
+        .map(|start| {
+            let start = start?;
             (start <= byte_len).then(|| breaks.partition_point(|offset| *offset < start) + 1)
         })
         .collect()
 }
 
-fn audit_source_line(
-    row: &SceneRow,
-    surface_index: usize,
-    origin: &ExecutionOrigin,
-) -> Option<usize> {
-    if let Some(lines) = row.display_audit_source_lines() {
-        return lines[surface_index];
-    }
-    if row.current_staged_audit_report().is_some() {
-        return None;
-    }
-    let source_range = origin.source_range?;
-    let bytes = fs::read(&row.path).ok()?;
-    if source_range.start > bytes.len() {
-        return None;
-    }
-    Some(
-        bytes[..source_range.start]
-            .iter()
-            .filter(|byte| **byte == b'\n')
-            .count()
-            + 1,
-    )
+fn audit_source_line(row: &SceneRow, surface_index: usize) -> Option<usize> {
+    row.display_audit_source_lines()?[surface_index]
 }
 
 pub(super) fn build_audit_detail_fields(
@@ -2274,7 +2260,11 @@ pub(super) fn analyze_row_bytes_with_options(
         }
         Err(err) => Err(err.to_string()),
     }?;
-    result.audit_source_lines = Some(report_source_lines(&result.audit_report, &breaks, byte_len));
+    result.audit_source_lines = Some(report_source_lines(
+        report_source_starts(&result.audit_report),
+        &breaks,
+        byte_len,
+    ));
     Ok(result)
 }
 

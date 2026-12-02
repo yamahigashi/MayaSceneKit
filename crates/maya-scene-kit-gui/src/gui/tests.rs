@@ -3897,6 +3897,7 @@ fn build_audit_result_rows_marks_top_level_command_findings_cleanable() {
         panic!("expected analyze result");
     };
     row.set_audit_report(Some(result.audit_report), result.audit_file_state);
+    row.read_saved_source_lines();
 
     let rows = build_audit_result_rows(
         std::slice::from_ref(&row),
@@ -4237,6 +4238,7 @@ fn build_audit_result_rows_marks_file_command_callback_findings_cleanable() {
         panic!("expected analyze result");
     };
     row.set_audit_report(Some(result.audit_report), result.audit_file_state);
+    row.read_saved_source_lines();
 
     let rows = build_audit_result_rows(
         std::slice::from_ref(&row),
@@ -11147,6 +11149,7 @@ fn audit_detail_fields_preserve_origin_order_source_line_and_representative() {
         .unwrap();
     let mut scene_row = test_row(1, &path);
     scene_row.set_audit_report(Some(result.audit_report), result.audit_file_state);
+    scene_row.read_saved_source_lines();
     scene_row.dump_report = result.dump_report;
     let rows = build_audit_result_rows(
         &[scene_row],
@@ -12607,6 +12610,210 @@ mod allowlist_tests {
             })
             .unwrap()
             .source_line
+    }
+
+    use crate::gui::{
+        AuditReportIdentity,
+        path::background::{PathTaskKind, hold_path_task, read_scene_source_lines},
+    };
+
+    fn install_saved_line_row(shell: &mut GuiShell, path: &Path, selected: bool) {
+        fs::write(path, "//Maya ASCII 2026 scene\nrequires maya \"2026\";\npython(\"import subprocess\\nsubprocess.call(['echo', 'Example'])\");\n").unwrap();
+        let mut row = current_row(1, path, &shell.audit_plan);
+        row.selected = selected;
+        shell.replace_rows(vec![row]);
+    }
+
+    fn displayed_command_line(shell: &GuiShell) -> Option<usize> {
+        shell
+            .audit_all_rows
+            .iter()
+            .find(|row| {
+                matches!(
+                    row.clean_target,
+                    Some(ExecutionCleanTarget::TopLevelCommand { .. })
+                )
+            })
+            .unwrap()
+            .source_line
+    }
+
+    #[gpui::test]
+    fn saved_source_lines_arrive_after_background_read(cx: &mut TestAppContext) {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("Example.ma");
+        let (shell, visual_cx) = open_test_shell(cx);
+        let release = hold_path_task(PathTaskKind::SceneSourceLines);
+        shell.update_in(visual_cx, |shell, _, cx| {
+            install_saved_line_row(shell, &path, true);
+            shell.refresh_audit_table(cx);
+            assert_eq!(displayed_command_line(shell), None);
+        });
+        release();
+        visual_cx.run_until_parked();
+        shell.update_in(visual_cx, |shell, _, _| {
+            assert_eq!(displayed_command_line(shell), Some(3));
+        });
+    }
+
+    #[gpui::test]
+    fn saved_source_lines_ignore_changed_file(cx: &mut TestAppContext) {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("Example.ma");
+        let (shell, visual_cx) = open_test_shell(cx);
+        let release = hold_path_task(PathTaskKind::SceneSourceLines);
+        shell.update_in(visual_cx, |shell, _, cx| {
+            install_saved_line_row(shell, &path, true);
+            shell.refresh_audit_table(cx);
+            fs::write(&path, "Example").unwrap();
+        });
+        release();
+        visual_cx.run_until_parked();
+        shell.update_in(visual_cx, |shell, _, cx| {
+            assert_eq!(displayed_command_line(shell), None);
+            shell.refresh_audit_table(cx);
+            assert_eq!(
+                shell
+                    .path_resolution_refresh_state
+                    .source_line_tasks_started,
+                1
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn saved_source_lines_only_request_selected_row_once(cx: &mut TestAppContext) {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("Example.ma");
+        let (shell, visual_cx) = open_test_shell(cx);
+        let release = hold_path_task(PathTaskKind::SceneSourceLines);
+        shell.update_in(visual_cx, |shell, _, cx| {
+            install_saved_line_row(shell, &path, false);
+            shell.refresh_audit_table(cx);
+            assert_eq!(
+                shell
+                    .path_resolution_refresh_state
+                    .source_line_tasks_started,
+                0
+            );
+            shell.rows[0].selected = true;
+            for _ in 0..10 {
+                shell.refresh_audit_table(cx);
+            }
+            assert_eq!(
+                shell
+                    .path_resolution_refresh_state
+                    .source_line_tasks_started,
+                1
+            );
+        });
+        release();
+    }
+
+    #[gpui::test]
+    fn saved_source_lines_apply_only_current_generation(cx: &mut TestAppContext) {
+        for newer_first in [false, true] {
+            let dir = tempdir().unwrap();
+            let path = dir.path().join("Example.ma");
+            let (shell, visual_cx) = open_test_shell(cx);
+            shell.update_in(visual_cx, |shell, _, cx| {
+                install_saved_line_row(shell, &path, true);
+                let identity =
+                    |row: &SceneRow| (row.id, AuditReportIdentity::Analysis(row.audit_generation));
+                let a = identity(&shell.rows[0]);
+                shell.refresh_audit_table(cx);
+                let row = &mut shell.rows[0];
+                row.set_audit_report(row.audit_report.clone(), row.audit_file_state);
+                let b = identity(row);
+                let count = row.audit_report.as_ref().unwrap().surfaces.len();
+                shell.refresh_audit_table(cx);
+                assert_eq!(
+                    shell.path_resolution_refresh_state.source_line_requests,
+                    BTreeSet::from([a, b])
+                );
+                let order = if newer_first { [b, a] } else { [a, b] };
+                let current = vec![Some(3); count];
+                for (index, request) in order.into_iter().enumerate() {
+                    let answer = if request == b {
+                        current.clone()
+                    } else {
+                        vec![Some(1); count]
+                    };
+                    shell.apply_source_line_answer(request, Some(answer), cx);
+                    let expected = (newer_first || index == 1).then_some(&current);
+                    assert_eq!(shell.rows[0].audit_source_lines.as_ref(), expected);
+                    let pending = if index == 0 {
+                        BTreeSet::from([order[1]])
+                    } else {
+                        BTreeSet::new()
+                    };
+                    assert_eq!(
+                        shell.path_resolution_refresh_state.source_line_requests,
+                        pending
+                    );
+                }
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn saved_source_lines_drop_removed_row_answer(cx: &mut TestAppContext) {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("Example.ma");
+        let (shell, visual_cx) = open_test_shell(cx);
+        shell.update_in(visual_cx, |shell, _, cx| {
+            install_saved_line_row(shell, &path, true);
+            shell.refresh_audit_table(cx);
+            let row = &shell.rows[0];
+            let key = (row.id, AuditReportIdentity::Analysis(row.audit_generation));
+            assert!(
+                shell
+                    .path_resolution_refresh_state
+                    .source_line_requests
+                    .contains(&key)
+            );
+            shell.replace_rows(Vec::new());
+            shell.apply_source_line_answer(key, Some(Vec::new()), cx);
+            assert!(shell.rows.is_empty());
+            assert!(
+                shell
+                    .path_resolution_refresh_state
+                    .source_line_requests
+                    .is_empty()
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn saved_source_lines_remember_content_read_failure(cx: &mut TestAppContext) {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("Example.ma");
+        let (shell, visual_cx) = open_test_shell(cx);
+        shell.update_in(visual_cx, |shell, _, cx| {
+            install_saved_line_row(shell, &path, true);
+            shell.refresh_audit_table(cx);
+            let row = &shell.rows[0];
+            let key = (row.id, AuditReportIdentity::Analysis(row.audit_generation));
+            let answer = read_scene_source_lines(
+                &path,
+                row.audit_file_state,
+                &[Some(0)],
+                |_| Ok(row.audit_file_state.unwrap()),
+                |_| Err(std::io::Error::other("Example")),
+            );
+            assert_eq!(answer, None);
+            shell.apply_source_line_answer(key, answer, cx);
+            for _ in 0..10 {
+                shell.refresh_audit_table(cx);
+            }
+            assert_eq!(displayed_command_line(shell), None);
+            assert_eq!(
+                shell
+                    .path_resolution_refresh_state
+                    .source_line_tasks_started,
+                1
+            );
+        });
     }
 
     #[gpui::test]

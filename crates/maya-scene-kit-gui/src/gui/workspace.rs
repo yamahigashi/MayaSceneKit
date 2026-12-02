@@ -779,6 +779,60 @@ impl GuiShell {
         self.schedule_staged_audit_jobs(cx);
     }
 
+    fn request_saved_source_lines(&mut self, selected: &[usize], cx: &mut Context<Self>) {
+        use super::path::background::{
+            PathTaskKind, saved_scene_source_lines, spawn_path_background,
+        };
+
+        for &index in selected {
+            let row = &self.rows[index];
+            let Some(identity @ AuditReportIdentity::Analysis(_)) =
+                row.display_audit_report_identity()
+            else {
+                continue;
+            };
+            let request = (row.id, identity);
+            if row.audit_source_lines.is_some()
+                || row.source_lines_unavailable
+                || self
+                    .path_resolution_refresh_state
+                    .source_line_requests
+                    .contains(&request)
+            {
+                continue;
+            }
+            let report = row
+                .audit_report
+                .as_ref()
+                .expect("analysis identity requires a saved report");
+            let starts: Vec<_> = report_source_starts(report).collect();
+            if starts.iter().all(Option::is_none) {
+                continue;
+            }
+            self.path_resolution_refresh_state
+                .source_line_requests
+                .insert(request);
+            #[cfg(test)]
+            {
+                self.path_resolution_refresh_state.source_line_tasks_started += 1;
+            }
+            let path = row.path.clone();
+            let expected = row.audit_file_state;
+            let task = spawn_path_background(
+                cx.background_executor(),
+                PathTaskKind::SceneSourceLines,
+                move || saved_scene_source_lines(&path, expected, &starts),
+            );
+            cx.spawn(async move |view, cx| {
+                let answer = task.await;
+                let _ = view.update(cx, |shell, cx| {
+                    shell.apply_source_line_answer(request, answer, cx)
+                });
+            })
+            .detach();
+        }
+    }
+
     pub(super) fn refresh_audit_table(&mut self, cx: &mut Context<Self>) {
         if self.audit_refresh_batch_depth != 0 {
             self.audit_refresh_pending = true;
@@ -790,6 +844,7 @@ impl GuiShell {
             self.audit_refresh_count += 1;
         }
         let selected = self.selected_indices();
+        self.request_saved_source_lines(&selected, cx);
         self.audit_allowed_total = count_allowed_findings(&self.rows, &selected);
         self.audit_all_rows =
             build_audit_result_rows(&self.rows, &selected, &self.audit_allowlist, &self.i18n());

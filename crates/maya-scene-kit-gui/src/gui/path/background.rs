@@ -23,6 +23,39 @@ pub(in crate::gui) enum PathTaskKind {
     Collect,
     CollectDialogCheck,
     EditCheck,
+    SceneSourceLines,
+}
+
+pub(in crate::gui) fn saved_scene_source_lines(
+    path: &Path,
+    expected: Option<GuiFileState>,
+    starts: &[Option<usize>],
+) -> Option<Vec<Option<usize>>> {
+    read_scene_source_lines(path, expected, starts, GuiFileState::read, |path| {
+        fs::read(path)
+    })
+}
+
+pub(in crate::gui) fn read_scene_source_lines(
+    path: &Path,
+    expected: Option<GuiFileState>,
+    starts: &[Option<usize>],
+    read_state: impl Fn(&Path) -> io::Result<GuiFileState>,
+    read_bytes: impl FnOnce(&Path) -> io::Result<Vec<u8>>,
+) -> Option<Vec<Option<usize>>> {
+    let expected = expected?;
+    if read_state(path).ok()? != expected {
+        return None;
+    }
+    let bytes = read_bytes(path).ok()?;
+    if read_state(path).ok()? != expected {
+        return None;
+    }
+    Some(report_source_lines(
+        starts.iter().copied(),
+        &source_line_breaks(&bytes),
+        bytes.len(),
+    ))
 }
 
 pub(in crate::gui) fn resolution_lane(value: &str) -> PathTaskKind {
