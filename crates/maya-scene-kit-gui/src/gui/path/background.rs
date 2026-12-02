@@ -278,7 +278,7 @@ pub(in crate::gui) fn find_missing_path_file_hits(
                 continue;
             };
 
-            if file_type.is_file() {
+            if file_type.is_file() || (file_type.is_symlink() && path.is_file()) {
                 let Some(file_name) = path.file_name().and_then(|value| value.to_str()) else {
                     continue;
                 };

@@ -1507,6 +1507,61 @@ fn workspace_scan_follows_external_directory_once() {
     assert_eq!(out, [first.join("Example.ma")]);
 }
 
+#[cfg(unix)]
+#[test]
+fn missing_search_symlink_keeps_link_path() {
+    let root = tempdir().unwrap();
+    let target = root.path().join("Example.tx");
+    let link = root.path().join("Sample.tx");
+    fs::write(&target, "").unwrap();
+    std::os::unix::fs::symlink(target, &link).unwrap();
+
+    let wanted = BTreeSet::from(["Sample.tx".to_owned()]);
+    let hits = find_missing_path_file_hits(root.path(), &wanted, &ignore_state(false, &[]));
+    assert_eq!(hits.get(&path_search_hit_key("Sample.tx")), Some(&link));
+}
+
+#[cfg(unix)]
+#[test]
+fn missing_search_symlink_continues_after_broken_link() {
+    let root = tempdir().unwrap();
+    let target = root.path().join("TestAsset.tx");
+    let broken = root.path().join("Example.tx");
+    let valid = root.path().join("Sample.tx");
+    fs::write(&target, "").unwrap();
+    std::os::unix::fs::symlink(root.path().join("Sample/Example.tx"), broken).unwrap();
+    std::os::unix::fs::symlink(target, &valid).unwrap();
+
+    let wanted = BTreeSet::from(["Example.tx".to_owned(), "Sample.tx".to_owned()]);
+    let hits = find_missing_path_file_hits(root.path(), &wanted, &ignore_state(false, &[]));
+    assert_eq!(
+        hits,
+        BTreeMap::from([(path_search_hit_key("Sample.tx"), valid)])
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn missing_search_symlink_preserves_first_hit_for_each_name() {
+    let root = tempdir().unwrap();
+    let first = root.path().join("Example");
+    let second = root.path().join("Sample");
+    fs::create_dir(&first).unwrap();
+    fs::create_dir(&second).unwrap();
+    let regular = first.join("Sample.tx");
+    let link = first.join("Example.tx");
+    let target = second.join("Example.tx");
+    fs::write(&regular, "").unwrap();
+    fs::write(&target, "").unwrap();
+    std::os::unix::fs::symlink(&regular, second.join("Sample.tx")).unwrap();
+    std::os::unix::fs::symlink(target, &link).unwrap();
+
+    let wanted = BTreeSet::from(["Example.tx".to_owned(), "Sample.tx".to_owned()]);
+    let hits = find_missing_path_file_hits(root.path(), &wanted, &ignore_state(false, &[]));
+    assert_eq!(hits.get(&path_search_hit_key("Sample.tx")), Some(&regular));
+    assert_eq!(hits.get(&path_search_hit_key("Example.tx")), Some(&link));
+}
+
 #[test]
 fn auto_analyze_queue_prioritizes_high_before_viewport_before_low() {
     let mut queue = AutoAnalyzeQueueState::default();
