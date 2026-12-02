@@ -206,43 +206,84 @@ pub(in crate::gui) fn path_value_edit_supported_for_edit_targets(
         })
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(in crate::gui) static CONVERSION_EVALUATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::gui) enum ConversionOutcome {
+    Convert(String),
+    Unchanged,
+    NotConvertible,
+    Pending,
+}
+
+pub(in crate::gui) fn conversion_outcome(
+    row: &SceneRow,
+    entry_index: usize,
+    mode: PathCollectRewriteMode,
+) -> ConversionOutcome {
+    #[cfg(test)]
+    CONVERSION_EVALUATIONS.set(CONVERSION_EVALUATIONS.get() + 1);
+    if !path_value_input_supported_for_entry(row, entry_index) {
+        return ConversionOutcome::NotConvertible;
+    }
+    let Some(value) = effective_path_value_for_entry(row, entry_index) else {
+        return ConversionOutcome::NotConvertible;
+    };
+    if scene_path_value_style(&value) == ScenePathValueStyle::Variable
+        || mode == PathCollectRewriteMode::CopyOnly
+    {
+        return ConversionOutcome::NotConvertible;
+    }
+    let PathEntryState::Known(cached) = row.path_entry_state(entry_index) else {
+        return ConversionOutcome::Pending;
+    };
+    let Some(path) = cached.resolution.resolved_path.as_deref() else {
+        return ConversionOutcome::NotConvertible;
+    };
+    let next_value = if mode == PathCollectRewriteMode::Absolute {
+        scene_path_string(path)
+    } else {
+        let (Some(root), Some(relative), Some(style)) = (
+            row.scene_workspace_root.as_deref(),
+            cached.workspace_relative.as_deref(),
+            path_collect_rewrite_value_style(mode),
+        ) else {
+            return ConversionOutcome::NotConvertible;
+        };
+        workspace_path_value(path, root, relative, style)
+    };
+    if next_value == value {
+        ConversionOutcome::Unchanged
+    } else {
+        ConversionOutcome::Convert(next_value)
+    }
+}
+
+#[cfg(test)]
 pub(in crate::gui) fn workspace_relative_override_value_for_entry(
     row: &SceneRow,
     entry_index: usize,
     rewrite_mode: PathCollectRewriteMode,
 ) -> Option<String> {
-    let workspace_root = row.scene_workspace_root.as_deref()?;
-    let current_value = effective_path_value_for_entry(row, entry_index)?;
-    if scene_path_value_style(&current_value) == ScenePathValueStyle::Variable {
-        return None;
+    path_collect_rewrite_value_style(rewrite_mode)?;
+    match conversion_outcome(row, entry_index, rewrite_mode) {
+        ConversionOutcome::Convert(value) => Some(value),
+        _ => None,
     }
-    let fallback = row.path_resolution_fallback(entry_index, &current_value);
-    let resolution = row
-        .path_resolution(entry_index, &current_value)
-        .or(fallback.as_ref())?;
-    let resolved_path = resolution.resolved_path.as_deref()?;
-    let relative = path_relative_to_root(resolved_path, workspace_root)?;
-
-    let value_style = path_collect_rewrite_value_style(rewrite_mode)?;
-    let next_value = workspace_path_value(resolved_path, workspace_root, &relative, value_style);
-    (next_value != current_value).then_some(next_value)
 }
 
+#[cfg(test)]
 pub(in crate::gui) fn absolute_override_value_for_entry(
     row: &SceneRow,
     entry_index: usize,
 ) -> Option<String> {
-    let current_value = effective_path_value_for_entry(row, entry_index)?;
-    if scene_path_value_style(&current_value) == ScenePathValueStyle::Variable {
-        return None;
+    match conversion_outcome(row, entry_index, PathCollectRewriteMode::Absolute) {
+        ConversionOutcome::Convert(value) => Some(value),
+        _ => None,
     }
-    let fallback = row.path_resolution_fallback(entry_index, &current_value);
-    let resolution = row
-        .path_resolution(entry_index, &current_value)
-        .or(fallback.as_ref())?;
-    let resolved_path = resolution.resolved_path.as_deref()?;
-    let next_value = scene_path_string(resolved_path);
-    (next_value != current_value).then_some(next_value)
 }
 
 fn path_collect_rewrite_value_style(

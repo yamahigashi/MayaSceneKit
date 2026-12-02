@@ -71,6 +71,7 @@
   "banner.analyze_completed": "Analyzed {name} in {elapsed}",
   "banner.default_hint": "Select a workspace folder to load Maya scenes.",
   "banner.dump_requires_single_selection": "Dump requires one selected file",
+  "banner.path_conversion_pending": "{staged} converted, {pending} still being checked",
   "banner.inline_path_edit_failed": "Inline path edit failed: {error}",
   "banner.path_collect_folder_invalid": "Enter a folder path.",
   "banner.path_collect_requires_workspace": "File collection requires one shared workspace.",

@@ -71,6 +71,7 @@
   "banner.analyze_completed": "{name} を {elapsed} で解析しました",
   "banner.default_hint": "ワークスペース用フォルダを選択して Maya scene を読み込みます。",
   "banner.dump_requires_single_selection": "Dump は単一選択のファイルでのみ実行できます",
+  "banner.path_conversion_pending": "{staged} 件を変換、{pending} 件を確認中",
   "banner.inline_path_edit_failed": "インラインのパス編集に失敗しました: {error}",
   "banner.path_collect_folder_invalid": "フォルダパスを入力してください。",
   "banner.path_collect_requires_workspace": "ファイル収集には共通のワークスペースが必要です。",

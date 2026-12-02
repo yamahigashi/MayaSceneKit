@@ -1185,6 +1185,10 @@ enum BannerMessage {
         elapsed: Duration,
     },
     WorkspaceCleared,
+    PathConversionPending {
+        staged: usize,
+        pending: usize,
+    },
     InlinePathEditFailed(String),
     SelectFilesFirst,
     SelectedFilesNeedReaudit,

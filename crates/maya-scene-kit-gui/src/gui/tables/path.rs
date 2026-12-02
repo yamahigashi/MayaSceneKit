@@ -467,11 +467,6 @@ impl TableDelegate for PathTableDelegate {
         let copy_label = I18n::new(self.locale).text("action.copy_path_name");
         let copy_file_label = I18n::new(self.locale).text("action.copy_file");
         let search_missing_files_label = I18n::new(self.locale).text("action.search_missing_files");
-        let convert_absolute_label = I18n::new(self.locale).text("action.convert_to_absolute");
-        let convert_workspace_double_slash_relative_label =
-            I18n::new(self.locale).text("action.convert_to_workspace_double_slash_relative");
-        let convert_plain_relative_label =
-            I18n::new(self.locale).text("action.convert_to_plain_relative");
         let collect_absolute_label =
             I18n::new(self.locale).text("action.collect_files_to_absolute");
         let collect_to_folder_label = I18n::new(self.locale).text("action.collect_files_to_folder");
@@ -501,6 +496,27 @@ impl TableDelegate for PathTableDelegate {
         let path_menu_state = view.update(cx, |shell, _| {
             path_context_menu_state(&shell.rows, &selected_targets)
         });
+        let conversion_label = |key, checking| {
+            let i18n = I18n::new(self.locale);
+            let label = i18n.text(key);
+            if checking {
+                format!("{} ({})", label, i18n.text("label.path_checking"))
+            } else {
+                label
+            }
+        };
+        let convert_absolute_label = conversion_label(
+            "action.convert_to_absolute",
+            path_menu_state.absolute_checking,
+        );
+        let convert_workspace_double_slash_relative_label = conversion_label(
+            "action.convert_to_workspace_double_slash_relative",
+            path_menu_state.workspace_double_slash_relative_checking,
+        );
+        let convert_plain_relative_label = conversion_label(
+            "action.convert_to_plain_relative",
+            path_menu_state.plain_relative_checking,
+        );
         let has_dirty_context_targets = view.update(cx, |shell, _| {
             selected_targets.iter().any(|(row_id, entry_index)| {
                 shell

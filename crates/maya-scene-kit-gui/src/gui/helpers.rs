@@ -2385,6 +2385,13 @@ pub(super) fn render_banner_message(i18n: &I18n, message: &BannerMessage) -> Str
             ],
         ),
         BannerMessage::WorkspaceCleared => i18n.text("banner.workspace_cleared"),
+        BannerMessage::PathConversionPending { staged, pending } => i18n.format(
+            "banner.path_conversion_pending",
+            &[
+                ("staged", staged.to_string()),
+                ("pending", pending.to_string()),
+            ],
+        ),
         BannerMessage::InlinePathEditFailed(error) => i18n.format(
             "banner.inline_path_edit_failed",
             &[("error", error.clone())],

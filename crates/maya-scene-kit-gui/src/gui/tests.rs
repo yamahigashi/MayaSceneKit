@@ -16435,6 +16435,8 @@ fn variable_conversion_eligibility_follows_staged_value() {
     };
     assert_eq!(absolute_override_value_for_entry(&row, 0), None);
     test_overrides(&mut row.staged).insert(0, "Example.ma".into());
+    assert_eq!(absolute_override_value_for_entry(&row, 0), None);
+    row.refresh_path_resolution_cache();
     assert_eq!(
         absolute_override_value_for_entry(&row, 0),
         Some(
@@ -16824,4 +16826,146 @@ fn path_portion_root_change_discards_old_answers() {
     assert!(matches!(row.path_entry_state(0), PathEntryState::Pending));
     row.merge_path_portion(resolve(&row));
     assert!(matches!(row.path_entry_state(0), PathEntryState::Known(_)));
+}
+
+#[test]
+fn conversion_waits_for_a_matching_cache_entry() {
+    let dir = tempdir().unwrap();
+    let asset = dir.path().join("Example.tx");
+    fs::write(&asset, "").unwrap();
+    fs::write(dir.path().join("workspace.mel"), "").unwrap();
+    let mut row = example_path_row(
+        &dir.path().join("TestScene.ma"),
+        &[Path::new("Example.tx"), &asset],
+    );
+    assert_eq!(absolute_override_value_for_entry(&row, 0), None);
+    assert_eq!(
+        workspace_relative_override_value_for_entry(&row, 1, PathCollectRewriteMode::PlainRelative),
+        None
+    );
+    assert_eq!(
+        super::path::conversion_outcome(&row, 0, PathCollectRewriteMode::Absolute),
+        super::path::ConversionOutcome::Pending
+    );
+    row.refresh_path_resolution_cache();
+    assert!(absolute_override_value_for_entry(&row, 0).is_some());
+    assert!(
+        workspace_relative_override_value_for_entry(&row, 1, PathCollectRewriteMode::PlainRelative)
+            .is_some()
+    );
+}
+
+#[test]
+fn conversion_menu_shows_pending_and_enables_known_targets() {
+    let dir = tempdir().unwrap();
+    let asset = dir.path().join("Example.tx");
+    fs::write(&asset, "").unwrap();
+    fs::write(dir.path().join("workspace.mel"), "").unwrap();
+    let mut row = example_path_row(
+        &dir.path().join("TestScene.ma"),
+        &[Path::new("Example.tx"), &asset, Path::new("Sample.tx")],
+    );
+    let targets = vec![(1, 0), (1, 1), (1, 2)];
+    let state = path_context_menu_state(std::slice::from_ref(&row), &targets);
+    assert!(state.show_disabled_convert_to_absolute);
+    assert!(state.show_disabled_convert_to_plain_relative);
+    assert!(state.show_disabled_convert_to_workspace_double_slash_relative);
+    assert!(
+        state.absolute_checking
+            && state.plain_relative_checking
+            && state.workspace_double_slash_relative_checking
+    );
+    assert!(
+        !state.can_convert_to_absolute
+            && !state.can_convert_to_plain_relative
+            && !state.can_convert_to_workspace_double_slash_relative
+    );
+    row.refresh_path_resolution_cache();
+    row.path_resolution_cache.remove(&2);
+    let state = path_context_menu_state(&[row], &targets);
+    assert!(state.can_convert_to_absolute);
+    assert!(state.can_convert_to_plain_relative);
+    assert!(state.can_convert_to_workspace_double_slash_relative);
+}
+
+#[gpui::test]
+fn conversion_evaluates_each_selected_target_once(cx: &mut TestAppContext) {
+    use super::path::CONVERSION_EVALUATIONS;
+    let dir = tempdir().unwrap();
+    let mut row = example_path_row(
+        &dir.path().join("TestScene.ma"),
+        &[Path::new("Example.tx"), Path::new("Sample.tx")],
+    );
+    row.refresh_path_resolution_cache();
+    let (shell, visual_cx) = open_test_shell(cx);
+    shell.update_in(visual_cx, |shell, window, cx| {
+        shell.rows = vec![row];
+        CONVERSION_EVALUATIONS.set(0);
+        shell.convert_path_targets_to_absolute(vec![(1, 0), (1, 1)], window, cx);
+        assert_eq!(CONVERSION_EVALUATIONS.get(), 2);
+    });
+}
+
+#[gpui::test]
+fn conversion_stages_known_targets_while_unc_resolution_is_pending(cx: &mut TestAppContext) {
+    use super::path::background::{PathTaskKind, hold_path_task};
+    let dir = tempdir().unwrap();
+    let mut row = example_path_row(
+        &dir.path().join("TestScene.ma"),
+        &[Path::new("Example.tx"), Path::new("Sample.tx")],
+    );
+    let hostless = r"\\";
+    row.staged = Staged::Replace {
+        source: row
+            .paths_report
+            .as_ref()
+            .and_then(|report| report.source.clone()),
+        overrides: BTreeMap::from([(1, hostless.into())]),
+        preview: None,
+        artifact: None,
+    };
+    let release_unc = hold_path_task(PathTaskKind::ResolveUnc);
+    let (shell, visual_cx) = open_test_shell(cx);
+    shell.update_in(visual_cx, |shell, window, cx| {
+        shell.rows = vec![row];
+        shell.state.active_tab = ResultTab::Paths;
+        shell.schedule_selected_path_resolution_refresh(window, cx);
+        shell.convert_path_targets_to_absolute(vec![(1, 0), (1, 1)], window, cx);
+        assert_eq!(shell.rows[0].staged.overrides().len(), 1);
+        assert!(matches!(
+            shell.status_message,
+            Some(BannerMessage::PathConversionPending {
+                staged: 0,
+                pending: 2
+            })
+        ));
+    });
+    visual_cx.run_until_parked();
+    visual_cx
+        .executor()
+        .advance_clock(Duration::from_millis(50));
+    visual_cx.run_until_parked();
+    shell.update_in(visual_cx, |shell, window, cx| {
+        shell.convert_path_targets_to_absolute(vec![(1, 0), (1, 1)], window, cx);
+        assert_eq!(shell.rows[0].staged.overrides().len(), 2);
+        assert_eq!(shell.rows[0].staged.overrides()[&1], hostless);
+        let banner = super::helpers::render_banner_message(
+            &shell.i18n(),
+            shell.status_message.as_ref().unwrap(),
+        );
+        let counts = super::helpers::render_banner_message(
+            &shell.i18n(),
+            &BannerMessage::PathConversionPending {
+                staged: 1,
+                pending: 1,
+            },
+        );
+        assert!(banner.contains(&counts), "{banner}");
+    });
+    release_unc();
+    visual_cx.run_until_parked();
+    shell.update_in(visual_cx, |shell, window, cx| {
+        shell.convert_path_targets_to_absolute(vec![(1, 0), (1, 1)], window, cx);
+        assert_eq!(shell.rows[0].staged.overrides()[&1], "//");
+    });
 }

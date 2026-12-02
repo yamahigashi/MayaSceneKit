@@ -4,9 +4,8 @@ use super::super::{
     AuditModePreference, AuditRowCleanState, AuditTableRow, ExecutionCleanTarget,
     PathCollectRewriteMode, PathEditTargets, SceneRow, clean_targets_for_threat_findings,
     path_edit::{
-        absolute_override_value_for_entry, missing_path_entry_file_name,
+        ConversionOutcome, conversion_outcome, missing_path_entry_file_name,
         path_value_edit_supported_for_entry, resolved_target_file_path_for_entry,
-        workspace_relative_override_value_for_entry,
     },
 };
 
@@ -134,10 +133,13 @@ fn file_context_can_stage_ui_configuration_script_node(row: &SceneRow) -> bool {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::gui) struct PathContextMenuState {
+    pub absolute_checking: bool,
     pub can_convert_to_absolute: bool,
     pub show_disabled_convert_to_absolute: bool,
+    pub workspace_double_slash_relative_checking: bool,
     pub can_convert_to_workspace_double_slash_relative: bool,
     pub show_disabled_convert_to_workspace_double_slash_relative: bool,
+    pub plain_relative_checking: bool,
     pub can_convert_to_plain_relative: bool,
     pub show_disabled_convert_to_plain_relative: bool,
     pub can_collect_files_to_folder: bool,
@@ -146,6 +148,27 @@ pub(in crate::gui) struct PathContextMenuState {
     pub show_disabled_collect_files: bool,
     pub can_search_missing_files: bool,
     pub show_disabled_search_missing_files: bool,
+}
+
+#[derive(Default)]
+struct ConversionAvailability {
+    convertible: bool,
+    pending: bool,
+}
+
+impl ConversionAvailability {
+    fn include(&mut self, outcome: ConversionOutcome) {
+        self.convertible |= matches!(outcome, ConversionOutcome::Convert(_));
+        self.pending |= matches!(outcome, ConversionOutcome::Pending);
+    }
+
+    fn checking(&self) -> bool {
+        !self.convertible && self.pending
+    }
+
+    fn disabled(&self, editable: bool) -> bool {
+        self.checking() || (self.convertible && !editable)
+    }
 }
 
 pub(in crate::gui) fn path_context_menu_state(
@@ -165,9 +188,9 @@ pub(in crate::gui) fn path_context_menu_state(
     let mut has_ready_target = false;
     let mut all_targets_collectable_files = has_targets;
     let mut shared_workspace_root = has_targets && first_workspace_root.is_some();
-    let mut has_workspace_double_slash_relative_target = false;
-    let mut has_plain_relative_target = false;
-    let mut has_absolute_target = false;
+    let mut absolute = ConversionAvailability::default();
+    let mut double_slash = ConversionAvailability::default();
+    let mut plain = ConversionAvailability::default();
     let mut has_collectable_file_target = false;
     let mut has_missing_search_target = false;
     let mut has_editable_missing_search_target = false;
@@ -179,19 +202,21 @@ pub(in crate::gui) fn path_context_menu_state(
             continue;
         };
         let target_editable = path_value_edit_supported_for_entry(row, *entry_index);
-        has_workspace_double_slash_relative_target |= workspace_relative_override_value_for_entry(
+        absolute.include(conversion_outcome(
+            row,
+            *entry_index,
+            PathCollectRewriteMode::Absolute,
+        ));
+        double_slash.include(conversion_outcome(
             row,
             *entry_index,
             PathCollectRewriteMode::WorkspaceDoubleSlashRelative,
-        )
-        .is_some();
-        has_plain_relative_target |= workspace_relative_override_value_for_entry(
+        ));
+        plain.include(conversion_outcome(
             row,
             *entry_index,
             PathCollectRewriteMode::PlainRelative,
-        )
-        .is_some();
-        has_absolute_target |= absolute_override_value_for_entry(row, *entry_index).is_some();
+        ));
         let has_resolved_file = resolved_target_file_path_for_entry(row, *entry_index).is_some();
         has_collectable_file_target |= has_resolved_file;
         all_targets_collectable_files &= has_resolved_file;
@@ -212,14 +237,17 @@ pub(in crate::gui) fn path_context_menu_state(
     let can_search_missing_files = has_editable_missing_search_target;
 
     PathContextMenuState {
-        can_convert_to_absolute: has_absolute_target && can_edit_path_values,
-        show_disabled_convert_to_absolute: has_absolute_target && !can_edit_path_values,
-        can_convert_to_workspace_double_slash_relative: has_workspace_double_slash_relative_target
+        can_convert_to_absolute: absolute.convertible && can_edit_path_values,
+        show_disabled_convert_to_absolute: absolute.disabled(can_edit_path_values),
+        absolute_checking: absolute.checking(),
+        can_convert_to_plain_relative: plain.convertible && can_edit_path_values,
+        show_disabled_convert_to_plain_relative: plain.disabled(can_edit_path_values),
+        plain_relative_checking: plain.checking(),
+        can_convert_to_workspace_double_slash_relative: double_slash.convertible
             && can_edit_path_values,
-        show_disabled_convert_to_workspace_double_slash_relative:
-            has_workspace_double_slash_relative_target && !can_edit_path_values,
-        can_convert_to_plain_relative: has_plain_relative_target && can_edit_path_values,
-        show_disabled_convert_to_plain_relative: has_plain_relative_target && !can_edit_path_values,
+        show_disabled_convert_to_workspace_double_slash_relative: double_slash
+            .disabled(can_edit_path_values),
+        workspace_double_slash_relative_checking: double_slash.checking(),
         can_collect_files_to_folder,
         show_disabled_collect_files_to_folder: has_collectable_file_target
             && !can_collect_files_to_folder,

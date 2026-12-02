@@ -557,70 +557,7 @@ impl GuiShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let edit_targets = edit_targets
-            .into_iter()
-            .filter(|(row_id, entry_index)| {
-                self.index_of_row_id(*row_id).is_some_and(|index| {
-                    let row = &self.rows[index];
-                    path_value_input_supported_for_entry(row, *entry_index)
-                        && workspace_relative_override_value_for_entry(
-                            row,
-                            *entry_index,
-                            rewrite_mode,
-                        )
-                        .is_some()
-                })
-            })
-            .collect();
-        self.with_path_mutations(edit_targets, cx, |shell, edit_targets, cx| {
-            let edit_targets = normalize_path_edit_targets(edit_targets);
-            if edit_targets.is_empty() {
-                return;
-            }
-            if !path_value_edit_supported_for_edit_targets(&shell.rows, &edit_targets) {
-                return;
-            }
-
-            let mut row_targets: BTreeMap<usize, BTreeMap<usize, String>> = BTreeMap::new();
-            for (row_id, entry_index) in edit_targets {
-                let Some(row_index) = shell.index_of_row_id(row_id) else {
-                    continue;
-                };
-                let Some(next_value) = workspace_relative_override_value_for_entry(
-                    &shell.rows[row_index],
-                    entry_index,
-                    rewrite_mode,
-                ) else {
-                    continue;
-                };
-                row_targets
-                    .entry(row_index)
-                    .or_default()
-                    .insert(entry_index, next_value);
-            }
-            if row_targets.is_empty() {
-                return;
-            }
-
-            let planned_edits = row_targets
-                .into_iter()
-                .map(|(row_index, overrides)| {
-                    let mut next_overrides = shell.rows[row_index].staged.overrides().clone();
-                    for (entry_index, next_value) in overrides {
-                        next_overrides.insert(entry_index, next_value);
-                    }
-                    (row_index, next_overrides)
-                })
-                .collect::<Vec<_>>();
-
-            if let Err(err) = shell.apply_path_override_updates(planned_edits, window, cx) {
-                shell.status_message = Some(BannerMessage::InlinePathEditFailed(err));
-                return;
-            }
-            shell.refresh_file_table(cx);
-            shell.persist();
-            cx.notify();
-        });
+        self.convert_path_targets(edit_targets, rewrite_mode, window, cx);
     }
 
     pub(super) fn convert_path_targets_to_absolute(
@@ -629,63 +566,71 @@ impl GuiShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let edit_targets = edit_targets
-            .into_iter()
-            .filter(|(row_id, entry_index)| {
-                self.index_of_row_id(*row_id).is_some_and(|index| {
-                    let row = &self.rows[index];
-                    path_value_input_supported_for_entry(row, *entry_index)
-                        && absolute_override_value_for_entry(row, *entry_index).is_some()
-                })
-            })
-            .collect();
-        self.with_path_mutations(edit_targets, cx, |shell, edit_targets, cx| {
-            let edit_targets = normalize_path_edit_targets(edit_targets);
-            if edit_targets.is_empty() {
-                return;
-            }
-            if !path_value_edit_supported_for_edit_targets(&shell.rows, &edit_targets) {
-                return;
-            }
+        self.convert_path_targets(edit_targets, PathCollectRewriteMode::Absolute, window, cx);
+    }
 
-            let mut row_targets: BTreeMap<usize, BTreeMap<usize, String>> = BTreeMap::new();
-            for (row_id, entry_index) in edit_targets {
-                let Some(row_index) = shell.index_of_row_id(row_id) else {
-                    continue;
-                };
-                let Some(next_value) =
-                    absolute_override_value_for_entry(&shell.rows[row_index], entry_index)
-                else {
-                    continue;
-                };
-                row_targets
-                    .entry(row_index)
-                    .or_default()
-                    .insert(entry_index, next_value);
+    fn convert_path_targets(
+        &mut self,
+        targets: PathEditTargets,
+        mode: PathCollectRewriteMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut values = BTreeMap::new();
+        let mut pending = 0;
+        for (row_id, entry_index) in normalize_path_edit_targets(targets) {
+            let Some(index) = self.index_of_row_id(row_id) else {
+                continue;
+            };
+            match conversion_outcome(&self.rows[index], entry_index, mode) {
+                ConversionOutcome::Convert(value) => {
+                    values.insert((row_id, entry_index), value);
+                }
+                ConversionOutcome::Pending => pending += 1,
+                ConversionOutcome::Unchanged | ConversionOutcome::NotConvertible => {}
             }
-            if row_targets.is_empty() {
-                return;
-            }
-
-            let planned_edits = row_targets
-                .into_iter()
-                .map(|(row_index, overrides)| {
-                    let mut next_overrides = shell.rows[row_index].staged.overrides().clone();
-                    for (entry_index, next_value) in overrides {
-                        next_overrides.insert(entry_index, next_value);
+        }
+        self.with_path_mutations(
+            values.keys().copied().collect(),
+            cx,
+            |shell, targets, cx| {
+                let mut planned = BTreeMap::new();
+                for &(row_id, entry_index) in &targets {
+                    let index = shell.index_of_row_id(row_id).expect("admitted path target");
+                    planned
+                        .entry(index)
+                        .or_insert_with(|| shell.rows[index].staged.overrides().clone())
+                        .insert(entry_index, values[&(row_id, entry_index)].clone());
+                }
+                if !planned.is_empty() {
+                    if let Err(err) =
+                        shell.apply_path_override_updates(planned.into_iter().collect(), window, cx)
+                    {
+                        shell.status_message = Some(BannerMessage::InlinePathEditFailed(err));
+                        return;
                     }
-                    (row_index, next_overrides)
-                })
-                .collect::<Vec<_>>();
-
-            if let Err(err) = shell.apply_path_override_updates(planned_edits, window, cx) {
-                shell.status_message = Some(BannerMessage::InlinePathEditFailed(err));
-                return;
-            }
-            shell.refresh_file_table(cx);
-            shell.persist();
-            cx.notify();
-        });
+                    shell.refresh_file_table(cx);
+                    shell.persist();
+                }
+                if pending > 0 {
+                    let staged = targets
+                        .iter()
+                        .filter(|target| {
+                            let (row_id, entry_index) = **target;
+                            shell.index_of_row_id(row_id).is_some_and(|index| {
+                                shell.rows[index].staged.overrides().get(&entry_index)
+                                    == values.get(*target)
+                            })
+                        })
+                        .count();
+                    shell.merge_mutation_banner(BannerMessage::PathConversionPending {
+                        staged,
+                        pending,
+                    });
+                }
+                cx.notify();
+            },
+        );
     }
 
     pub(super) fn collect_path_targets_to_folder(

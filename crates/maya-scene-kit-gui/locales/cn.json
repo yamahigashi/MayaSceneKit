@@ -71,6 +71,7 @@
   "banner.analyze_completed": "已分析 {name}，用时 {elapsed}",
   "banner.default_hint": "选择工作区文件夹以加载 Maya 场景。",
   "banner.dump_requires_single_selection": "导出要求仅选择一个文件",
+  "banner.path_conversion_pending": "已转换 {staged} 项，仍在检查 {pending} 项",
   "banner.inline_path_edit_failed": "内联路径编辑失败：{error}",
   "banner.path_collect_folder_invalid": "请输入文件夹路径。",
   "banner.path_collect_requires_workspace": "文件收集需要一个共享工作区。",
