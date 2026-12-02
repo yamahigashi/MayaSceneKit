@@ -139,7 +139,8 @@ actions!(
         MenuManageAllowlists,
         MenuEditMaxBytes,
         MenuToggleIgnoreFolderNames,
-        MenuEditIgnoredFolderNames
+        MenuEditIgnoredFolderNames,
+        MenuEditPathVariables
     ]
 );
 
@@ -310,6 +311,10 @@ struct GuiShell {
     settings_save_disabled_path: Option<PathBuf>,
     settings_save_skip_logged: bool,
     max_bytes_dialog: Option<MaxBytesDialogState>,
+    variable_dialog: Option<Vec<path_variables_dialog::VariableDraft>>,
+    variable_reader: fn(&str) -> Option<std::ffi::OsString>,
+    variable_user_folder: bool,
+    variable_environment: BTreeMap<String, String>,
     ignore_folder_names_dialog: Option<IgnoreFolderNamesDialogState>,
     replace_dialog: Option<ReplaceDialogState>,
     path_collect_dialog: Option<PathCollectDialogState>,
@@ -1905,6 +1910,7 @@ mod ignore_dialog;
 mod jobs;
 mod max_bytes_dialog;
 mod menu;
+mod path_variables_dialog;
 mod staged;
 use staged::*;
 mod mutation;

@@ -477,6 +477,15 @@ impl TableDelegate for PathTableDelegate {
             });
         }
 
+        let menu = if let Some(item) = variable_menu_item(
+            row.unresolved_reason.as_ref(),
+            &view,
+            &I18n::new(self.locale),
+        ) {
+            menu.item(item)
+        } else {
+            menu
+        };
         let copy_label = I18n::new(self.locale).text("action.copy_path_name");
         let replace_label = I18n::new(self.locale).text("action.replace_path");
         let undo_label = I18n::new(self.locale).text("action.discard_changes");

@@ -2754,6 +2754,7 @@ pub(super) fn build_app_menus(
                     edit_ignored_folder_names_label(i18n),
                     MenuEditIgnoredFolderNames,
                 ),
+                MenuItem::action(i18n.text("settings.path_variables"), MenuEditPathVariables),
             ],
         },
     ]

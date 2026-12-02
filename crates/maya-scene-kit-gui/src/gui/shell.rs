@@ -42,12 +42,8 @@ impl GuiShell {
             user_allowlist_path(&default_state_path()),
         );
         shell.apply_settings_recovery(loaded.recovery.as_ref());
-        shell.apply_path_variables(
-            loaded.user_settings_folder,
-            |name| std::env::var_os(name),
-            window,
-            cx,
-        );
+        shell.variable_user_folder = loaded.user_settings_folder;
+        shell.refresh_variable_settings(window, cx);
         shell
     }
 
@@ -449,6 +445,10 @@ impl GuiShell {
             settings_save_disabled_path: None,
             settings_save_skip_logged: false,
             max_bytes_dialog: None,
+            variable_dialog: None,
+            variable_reader: |name| std::env::var_os(name),
+            variable_user_folder: true,
+            variable_environment: BTreeMap::new(),
             ignore_folder_names_dialog: None,
             replace_dialog: None,
             path_collect_dialog: None,

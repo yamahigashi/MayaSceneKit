@@ -1,4 +1,10 @@
 {
+  "settings.path_variables": "Path variables",
+  "dialog.variable_hint": "In the scene, write names containing characters other than letters, digits and _ as ${NAME} or %NAME%.",
+  "label.variable_name": "Name",
+  "label.variable_fixed": "Fixed value",
+  "label.variable_environment": "From environment",
+  "label.variable_unset": "Not set",
   "label.path_variable_invalid_name": "Invalid name: {name}",
   "label.path_variable_empty_value": "Empty value for {name}",
   "label.path_variable_nul_value": "Value for {name} contains NUL",

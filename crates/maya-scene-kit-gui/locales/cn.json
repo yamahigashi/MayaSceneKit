@@ -1,4 +1,10 @@
 {
+  "settings.path_variables": "路径变量",
+  "dialog.variable_hint": "在场景中，包含字母、数字和 _ 以外字符的名称必须写为 ${NAME} 或 %NAME%。",
+  "label.variable_name": "名称",
+  "label.variable_fixed": "固定值",
+  "label.variable_environment": "读取环境变量",
+  "label.variable_unset": "未设置",
   "label.path_variable_invalid_name": "名称无效: {name}",
   "label.path_variable_empty_value": "{name} 的值为空",
   "label.path_variable_nul_value": "{name} 的值包含 NUL",

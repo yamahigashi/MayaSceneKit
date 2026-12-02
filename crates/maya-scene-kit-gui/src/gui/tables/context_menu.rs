@@ -1,14 +1,38 @@
 use std::collections::BTreeMap;
 
+use gpui::Entity;
+use gpui_component::menu::PopupMenuItem;
+
 use super::super::{
-    AuditModePreference, AuditRowCleanState, AuditTableRow, ExecutionCleanTarget,
-    PathCollectRewriteMode, PathEditTargets, SceneRow, clean_targets_for_threat_findings,
+    AuditModePreference, AuditRowCleanState, AuditTableRow, ExecutionCleanTarget, GuiShell,
+    PathCollectRewriteMode, PathEditTargets, ScenePathUnresolvedReason, SceneRow,
+    clean_targets_for_threat_findings,
     path_edit::{
         CollectEligibility, ConversionOutcome, collect_eligibility, conversion_outcome,
         missing_path_entry_file_name, path_value_edit_supported_for_entry,
         resolved_target_file_path_for_entry,
     },
 };
+use crate::i18n::I18n;
+
+pub(in crate::gui) fn variable_menu_item(
+    reason: Option<&ScenePathUnresolvedReason>,
+    view: &Entity<GuiShell>,
+    i18n: &I18n,
+) -> Option<PopupMenuItem> {
+    let Some(ScenePathUnresolvedReason::UndefinedVariables { names }) = reason else {
+        return None;
+    };
+    let view = view.clone();
+    let names = names.clone();
+    Some(
+        PopupMenuItem::new(i18n.text("settings.path_variables")).on_click(move |_, window, cx| {
+            view.update(cx, |shell, cx| {
+                shell.open_variable_dialog(&names, window, cx)
+            })
+        }),
+    )
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::gui) struct AuditContextMenuState {

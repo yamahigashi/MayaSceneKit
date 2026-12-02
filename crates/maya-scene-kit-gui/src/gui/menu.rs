@@ -568,6 +568,15 @@ impl GuiShell {
         );
     }
 
+    pub(super) fn on_menu_edit_path_variables(
+        &mut self,
+        _: &MenuEditPathVariables,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_variable_dialog(&[], window, cx);
+    }
+
     pub(super) fn on_menu_edit_ignored_folder_names(
         &mut self,
         _: &MenuEditIgnoredFolderNames,

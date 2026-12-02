@@ -1,4 +1,10 @@
 {
+  "settings.path_variables": "パス変数",
+  "dialog.variable_hint": "英数字と _ 以外の文字を含む名前は、シーン内では ${NAME} または %NAME% と記述してください。",
+  "label.variable_name": "名前",
+  "label.variable_fixed": "固定値",
+  "label.variable_environment": "環境変数から取得",
+  "label.variable_unset": "未設定",
   "label.path_variable_invalid_name": "無効な名前: {name}",
   "label.path_variable_empty_value": "{name} の値が空です",
   "label.path_variable_nul_value": "{name} の値に NUL が含まれています",

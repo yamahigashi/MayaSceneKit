@@ -18142,3 +18142,122 @@ fn path_variable_change_rejects_old_result_and_resolves_new_row(cx: &mut TestApp
         }
     });
 }
+
+#[test]
+fn variable_dialog_rejects_duplicate_drafts() {
+    use crate::model::PersistedPathVariable::Environment;
+    let entry = Environment {
+        name: "SAMPLE_ROOT".into(),
+    };
+    assert!(!super::path_variables_dialog::draft_errors(&[entry.clone(), entry]).is_empty());
+}
+
+#[gpui::test]
+fn variable_settings_menu_edits_and_saves(cx: &mut TestAppContext) {
+    use gpui_component::WindowExt;
+
+    use crate::model::PersistedPathVariable::Fixed;
+    let (view, visual) = open_test_shell(cx);
+    let i18n = I18n::new(SupportedLocale::English);
+    let menu = build_app_menus(&PersistedState::default(), &i18n, false, false)
+        .into_iter()
+        .map(|menu| menu.owned())
+        .find(|menu| menu.name.as_ref() == "Settings")
+        .unwrap();
+    let action = menu
+        .items
+        .into_iter()
+        .find_map(|item| match item {
+            OwnedMenuItem::Action { name, action, .. }
+                if name == i18n.text("settings.path_variables") =>
+            {
+                Some(action)
+            }
+            _ => None,
+        })
+        .unwrap();
+    for value in ["sourceimages", "Sample.tx", ""] {
+        visual.update(|window, cx| {
+            window.draw(cx).clear();
+            window.dispatch_action(action.boxed_clone(), cx);
+        });
+        view.update_in(visual, |shell, window, cx| {
+            shell.variable_reader = |_| panic!("unexpected environment read");
+            assert!(window.has_active_dialog(cx));
+            if shell.variable_dialog.as_ref().unwrap().is_empty() {
+                shell.add_variable_draft("SAMPLE_ROOT", "", false, window, cx);
+            }
+            let rows = shell.variable_dialog.as_mut().unwrap();
+            if value.is_empty() {
+                rows.remove(0);
+            } else {
+                rows[0]
+                    .value
+                    .update(cx, |input, cx| input.set_value(value, window, cx));
+            }
+            assert!(shell.save_variable_dialog(window, cx));
+            let entries = if value.is_empty() {
+                vec![]
+            } else {
+                vec![Fixed {
+                    name: "SAMPLE_ROOT".into(),
+                    value: value.into(),
+                }]
+            };
+            assert_eq!(shell.state.path_variables, entries);
+            assert_eq!(
+                shell.path_variables,
+                super::auto_analyze::build_path_variables(&entries, cfg!(windows), |_| None).0
+            );
+            window.close_dialog(cx);
+        });
+    }
+}
+
+#[gpui::test]
+fn variable_row_prefill_and_current_folder_save(cx: &mut TestAppContext) {
+    use gpui_component::WindowExt;
+
+    use super::ScenePathUnresolvedReason::{NoBaseDirectory, UndefinedVariables};
+    let (view, visual) = open_test_shell(cx);
+    view.update_in(visual, |shell, _, _| {
+        shell.variable_reader = |_| panic!("unexpected environment read");
+    });
+    let i18n = I18n::new(SupportedLocale::English);
+    assert!(super::variable_menu_item(None, &view, &i18n).is_none());
+    assert!(super::variable_menu_item(Some(&NoBaseDirectory), &view, &i18n).is_none());
+    let reason = UndefinedVariables {
+        names: vec!["SAMPLE_ROOT".into()],
+    };
+    let Some(gpui_component::menu::PopupMenuItem::Item {
+        handler: Some(open),
+        ..
+    }) = super::variable_menu_item(Some(&reason), &view, &i18n)
+    else {
+        panic!("expected a variable menu item")
+    };
+    visual.update(|window, cx| open(&Default::default(), window, cx));
+    view.update_in(visual, |shell, window, cx| {
+        assert!(window.has_active_dialog(cx));
+        assert_eq!(
+            shell.variable_dialog.as_ref().unwrap()[0]
+                .name
+                .read(cx)
+                .value()
+                .as_ref(),
+            "SAMPLE_ROOT"
+        );
+        shell.cancel_variable_dialog(cx);
+        window.close_dialog(cx);
+        assert!(shell.state.path_variables.is_empty());
+        shell.variable_user_folder = false;
+    });
+    visual.update(|window, cx| open(&Default::default(), window, cx));
+    view.update_in(visual, |shell, window, cx| {
+        assert!(shell.variable_disabled_notice().is_some());
+        shell.variable_dialog.as_mut().unwrap()[0].environment = true;
+        assert!(shell.save_variable_dialog(window, cx));
+        assert_eq!(shell.state.path_variables.len(), 1);
+        assert_eq!(shell.path_variables, super::ScenePathVariables::default());
+    });
+}
