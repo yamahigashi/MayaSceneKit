@@ -1699,6 +1699,7 @@ impl GuiShell {
                     staged,
                     audit_mode,
                     staged_audit_report: analyzed.audit_report,
+                    audit_source_lines: analyzed.audit_source_lines,
                     staged_paths_report,
                     staged_dump_report,
                     staged_source_bytes,

@@ -567,6 +567,7 @@ struct SceneRowEditState {
     replace_revision: u64,
     unchecked_replace_edits: staged::PendingReplaceEdits,
     audit_report: Option<AuditReport>,
+    audit_source_lines: Option<Vec<Option<usize>>>,
     audit_file_state: Option<GuiFileState>,
     status: FileStatus,
     findings: Option<usize>,
@@ -897,6 +898,7 @@ struct SceneRow {
     findings: Option<usize>,
     scene_workspace_root: Option<PathBuf>,
     audit_report: Option<AuditReport>,
+    audit_source_lines: Option<Vec<Option<usize>>>,
     audit_file_state: Option<GuiFileState>,
     audit_generation: u64,
     display_audit_plan_fingerprint: Option<String>,
@@ -1272,6 +1274,7 @@ struct AnalyzeRowResult {
     audit_plan_fingerprint: String,
     audit_file_state: Option<GuiFileState>,
     audit_report: AuditReport,
+    audit_source_lines: Option<Vec<Option<usize>>>,
     paths_report: Option<ScenePathsReport>,
     dump_report: Option<SceneDumpReport>,
     observe_snapshot: Option<ObservedSceneSnapshot>,
@@ -1445,6 +1448,7 @@ impl SceneRow {
             findings: Some(0),
             scene_workspace_root: None,
             audit_report: None,
+            audit_source_lines: None,
             audit_file_state: None,
             audit_generation: 0,
             display_audit_plan_fingerprint: None,
@@ -1467,6 +1471,7 @@ impl SceneRow {
     }
 
     fn set_audit_report(&mut self, report: Option<AuditReport>, file_state: Option<GuiFileState>) {
+        self.audit_source_lines = None;
         self.audit_report = report;
         self.audit_file_state = file_state;
         self.audit_generation += 1;
@@ -1638,6 +1643,14 @@ impl SceneRow {
             .or(self.audit_report.as_ref())
     }
 
+    fn display_audit_source_lines(&self) -> Option<&[Option<usize>]> {
+        if self.current_staged_audit_report().is_some() {
+            self.staged.reports().audit_source_lines.as_deref()
+        } else {
+            self.audit_source_lines.as_deref()
+        }
+    }
+
     fn display_audit_report_identity(&self) -> Option<AuditReportIdentity> {
         if self.current_staged_audit_report().is_some() {
             Some(AuditReportIdentity::Staged(
@@ -1769,6 +1782,7 @@ impl SceneRow {
             replace_revision: self.replace_generation,
             unchecked_replace_edits: self.unchecked_replace_edits.clone(),
             audit_report: self.audit_report.clone(),
+            audit_source_lines: self.audit_source_lines.clone(),
             audit_file_state: self.audit_file_state,
             status: self.status.clone(),
             findings: self.findings,
@@ -1783,6 +1797,7 @@ impl SceneRow {
     fn apply_edit_state(&mut self, state: &SceneRowEditState) -> Result<(), MutateBlocked> {
         check_row_mutation(Some(self), RowMutation::HistoryRestore)?;
         self.set_audit_report(state.audit_report.clone(), state.audit_file_state);
+        self.audit_source_lines = state.audit_source_lines.clone();
         self.status = state.status.clone();
         self.findings = state.findings;
         self.staged = state.staged.clone();
@@ -1878,6 +1893,7 @@ enum RowJobResult {
         staged: CompositeSceneEditsStageResult,
         audit_mode: AuditModePreference,
         staged_audit_report: AuditReport,
+        audit_source_lines: Option<Vec<Option<usize>>>,
         audit_plan_fingerprint: String,
         staged_paths_report: ScenePathsReport,
         staged_dump_report: SceneDumpReport,

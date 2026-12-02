@@ -25,7 +25,7 @@ pub(super) fn build_audit_result_rows(
                 let clean_target = clean_target_for_execution_origin(&surface.origin);
                 let clean_state = audit_row_clean_state(row, clean_target.as_ref());
                 let dirty = audit_item_dirty(row, clean_target.as_ref());
-                let source_line = audit_source_line(row, &surface.origin);
+                let source_line = audit_source_line(row, finding.surface_index, &surface.origin);
                 out.push(AuditResultRow {
                     allowed: finding
                         .allowed_by
@@ -293,7 +293,40 @@ fn audit_item_dirty(row: &SceneRow, clean_target: Option<&ExecutionCleanTarget>)
     clean_target.is_some_and(|target| row.staged.clean().targets.contains(target))
 }
 
-fn audit_source_line(row: &SceneRow, origin: &ExecutionOrigin) -> Option<usize> {
+fn source_line_breaks(bytes: &[u8]) -> Vec<usize> {
+    bytes
+        .iter()
+        .enumerate()
+        .filter_map(|(offset, byte)| (*byte == b'\n').then_some(offset))
+        .collect()
+}
+
+fn report_source_lines(
+    report: &AuditReport,
+    breaks: &[usize],
+    byte_len: usize,
+) -> Vec<Option<usize>> {
+    report
+        .surfaces
+        .iter()
+        .map(|surface| {
+            let start = surface.origin.source_range?.start;
+            (start <= byte_len).then(|| breaks.partition_point(|offset| *offset < start) + 1)
+        })
+        .collect()
+}
+
+fn audit_source_line(
+    row: &SceneRow,
+    surface_index: usize,
+    origin: &ExecutionOrigin,
+) -> Option<usize> {
+    if let Some(lines) = row.display_audit_source_lines() {
+        return lines[surface_index];
+    }
+    if row.current_staged_audit_report().is_some() {
+        return None;
+    }
     let source_range = origin.source_range?;
     let bytes = fs::read(&row.path).ok()?;
     if source_range.start > bytes.len() {
@@ -2126,6 +2159,7 @@ pub(super) fn analyze_row_with_options(
                 .map_err(|err| err.to_string())?
                 .flatten();
             Ok(RowJobResult::Analyze(Box::new(AnalyzeRowResult {
+                audit_source_lines: None,
                 audit_plan_fingerprint: fingerprint_audit_plan(plan),
                 audit_file_state,
                 audit_report,
@@ -2151,7 +2185,9 @@ pub(super) fn analyze_row_bytes_with_options(
     plan: &ScriptAuditPlan,
 ) -> Result<AnalyzeRowResult, String> {
     let started_at = Instant::now();
-    match Loader::new(load_options.clone()).observe_analysis_bytes(
+    let byte_len = bytes.len();
+    let breaks = source_line_breaks(&bytes);
+    let mut result = match Loader::new(load_options.clone()).observe_analysis_bytes(
         path,
         scene_format,
         validation_state,
@@ -2176,6 +2212,7 @@ pub(super) fn analyze_row_bytes_with_options(
                 None,
             );
             Ok(AnalyzeRowResult {
+                audit_source_lines: None,
                 audit_plan_fingerprint: fingerprint_audit_plan(plan),
                 audit_file_state: None,
                 audit_report,
@@ -2199,6 +2236,7 @@ pub(super) fn analyze_row_bytes_with_options(
                 None,
             );
             Ok(AnalyzeRowResult {
+                audit_source_lines: None,
                 audit_plan_fingerprint: fingerprint_audit_plan(plan),
                 audit_file_state: None,
                 audit_report,
@@ -2222,6 +2260,7 @@ pub(super) fn analyze_row_bytes_with_options(
                 None,
             );
             Ok(AnalyzeRowResult {
+                audit_source_lines: None,
                 audit_plan_fingerprint: fingerprint_audit_plan(plan),
                 audit_file_state: None,
                 audit_report,
@@ -2234,7 +2273,9 @@ pub(super) fn analyze_row_bytes_with_options(
             })
         }
         Err(err) => Err(err.to_string()),
-    }
+    }?;
+    result.audit_source_lines = Some(report_source_lines(&result.audit_report, &breaks, byte_len));
+    Ok(result)
 }
 
 fn analyze_observation_result(
@@ -2278,6 +2319,7 @@ fn analyze_observation_result(
         .flatten();
 
     Ok(AnalyzeRowResult {
+        audit_source_lines: None,
         audit_plan_fingerprint: fingerprint_audit_plan(plan),
         audit_file_state,
         audit_report,

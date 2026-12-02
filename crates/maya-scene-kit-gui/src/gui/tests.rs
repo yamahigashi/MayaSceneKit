@@ -1285,6 +1285,7 @@ fn staged_clean_result(scene: &Path, node_name: &str) -> RowJobResult {
         staged,
         audit_mode: AuditModePreference::StrictDefault,
         staged_audit_report: analyzed.audit_report,
+        audit_source_lines: analyzed.audit_source_lines,
         staged_paths_report,
         staged_dump_report,
         staged_source_bytes,
@@ -12501,6 +12502,219 @@ mod allowlist_tests {
         check_staged_audit_display(cx, false, false, true);
     }
 
+    fn stage_scene_for_source_lines(
+        shell: &mut GuiShell,
+        path: &Path,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<GuiShell>,
+    ) -> (usize, usize) {
+        let command = r#"python("import subprocess\nsubprocess.call(['echo', 'Example'])");"#;
+        let original = format!("{SCENE}{command}\n");
+        fs::write(path, &original).unwrap();
+        shell.state.analysis_cache_enabled = false;
+        shell.state.workspace_auto_analyze = false;
+        shell.audit_plan = Arc::new(build_script_audit_plan(vec![], 64).unwrap());
+        shell.audit_plan_fingerprint = fingerprint_audit_plan(&shell.audit_plan);
+        let mut row = current_row(1, path, &shell.audit_plan);
+        row.selected = true;
+        let analyzed = analyze_row_bytes_with_options(
+            path,
+            SceneFormat::Ma,
+            ValidationState::Validated,
+            original.as_bytes().to_vec(),
+            AuditModePreference::StrictDefault,
+            &LoadOptions::default(),
+            &shell.audit_plan,
+        )
+        .unwrap();
+        row.set_audit_report(Some(analyzed.audit_report), row.audit_file_state);
+        row.audit_source_lines = analyzed.audit_source_lines;
+        shell.replace_rows(vec![row]);
+        let sequence = shell.begin_edit_transaction(&[0]);
+        let source = shell.rows[0]
+            .paths_report
+            .as_ref()
+            .unwrap()
+            .source
+            .clone()
+            .unwrap();
+        let staged = maya_scene_kit_edit::scene::stage_scene_edits_with_options(
+            path,
+            Some(&source),
+            &[ExecutionCleanTarget::ScriptNode {
+                node_name: "ExampleScriptNode".into(),
+            }],
+            &[],
+            &maya_scene_kit_edit::scene::MaterializeOptions::default()
+                .with_operation_mode(OperationMode::Forensic),
+        )
+        .unwrap();
+        let bytes = staged.artifact.bytes.clone();
+        let analyzed = analyze_row_bytes_with_options(
+            path,
+            staged.preview.scene_format,
+            staged.preview.validation_state,
+            bytes.clone(),
+            AuditModePreference::StrictDefault,
+            &LoadOptions::default(),
+            &shell.audit_plan,
+        )
+        .unwrap();
+        let result = RowJobResult::SceneEdits {
+            source: source.clone(),
+            clean_source: Some(source),
+            replace_changes: None,
+            replace_preview: None,
+            staged,
+            audit_mode: analyzed.audit_mode,
+            staged_audit_report: analyzed.audit_report,
+            audit_source_lines: analyzed.audit_source_lines,
+            audit_plan_fingerprint: analyzed.audit_plan_fingerprint,
+            staged_paths_report: analyzed.paths_report.unwrap(),
+            staged_dump_report: analyzed.dump_report.unwrap(),
+            staged_source_bytes: bytes,
+        };
+        shell.deliver_job_result_for_test(1, RowOperation::Clean, result, sequence, window, cx);
+        assert_eq!(fs::read_to_string(path).unwrap(), original);
+        let bytes = shell.rows[0]
+            .staged
+            .reports()
+            .source_bytes
+            .as_ref()
+            .unwrap();
+        let staged = std::str::from_utf8(bytes).unwrap();
+        let command_line = |scene: &str| {
+            scene
+                .lines()
+                .position(|line| line.contains(command))
+                .unwrap()
+                + 1
+        };
+        let saved_line = command_line(&original);
+        let staged_line = command_line(staged);
+        assert_ne!(saved_line, staged_line);
+        (saved_line, staged_line)
+    }
+
+    fn command_source_line(shell: &GuiShell) -> Option<usize> {
+        build_audit_result_rows(&shell.rows, &[0], &shell.audit_allowlist, &shell.i18n())
+            .into_iter()
+            .find(|row| {
+                matches!(
+                    row.clean_target,
+                    Some(ExecutionCleanTarget::TopLevelCommand { .. })
+                )
+            })
+            .unwrap()
+            .source_line
+    }
+
+    #[gpui::test]
+    fn report_source_lines_follow_staged_edit(cx: &mut TestAppContext) {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("TestScene.ma");
+        let (shell, visual_cx) = open_test_shell(cx);
+        shell.update_in(visual_cx, |shell, window, cx| {
+            let (_, line) = stage_scene_for_source_lines(shell, &path, window, cx);
+            fs::remove_file(&path).unwrap();
+            assert_eq!(command_source_line(shell), Some(line));
+        });
+    }
+
+    #[gpui::test]
+    fn report_source_lines_follow_staged_reaudit(cx: &mut TestAppContext) {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("TestScene.ma");
+        let list = dir.path().join("ExampleAllowlist.json");
+        let (shell, visual_cx) = open_test_shell(cx);
+        let line = shell.update_in(visual_cx, |shell, window, cx| {
+            let (_, line) = stage_scene_for_source_lines(shell, &path, window, cx);
+            fs::remove_file(&path).unwrap();
+            shell.app_allowlist_path = Some(list.clone());
+            shell.user_allowlist_path = None;
+            fs::write(&list, list_json("Example reason")).unwrap();
+            test_scene_state(&mut shell.rows[0].staged)
+                .4
+                .audit_source_lines = None;
+            shell.reload_allowlists(window, cx);
+            assert!(shell.rows[0].current_staged_audit_report().is_none());
+            line
+        });
+        visual_cx.run_until_parked();
+        shell.update_in(visual_cx, |shell, _, _| {
+            assert!(shell.rows[0].current_staged_audit_report().is_some());
+            assert_eq!(command_source_line(shell), Some(line));
+        });
+    }
+
+    #[gpui::test]
+    fn report_source_lines_follow_save_promotion(cx: &mut TestAppContext) {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("TestScene.ma");
+        let (shell, visual_cx) = open_test_shell(cx);
+        shell.update_in(visual_cx, |shell, window, cx| {
+            let (_, line) = stage_scene_for_source_lines(shell, &path, window, cx);
+            fs::write(
+                &path,
+                shell.rows[0]
+                    .staged
+                    .reports()
+                    .source_bytes
+                    .as_ref()
+                    .unwrap(),
+            )
+            .unwrap();
+            shell.deliver_job_result_for_test(
+                1,
+                RowOperation::Save,
+                RowJobResult::Save {
+                    promotion: shell.rows[0].save_promotion(),
+                    observation_error: None,
+                    saved_paths_report: None,
+                    replace_changes: None,
+                    replace_preview: None,
+                    output_path: path.clone(),
+                    audit_file_state: Some(GuiFileState::read(&path).unwrap()),
+                },
+                None,
+                window,
+                cx,
+            );
+            fs::remove_file(&path).unwrap();
+            assert!(shell.rows[0].current_staged_audit_report().is_none());
+            assert_eq!(command_source_line(shell), Some(line));
+        });
+    }
+
+    #[gpui::test]
+    fn report_source_lines_follow_undo_and_redo(cx: &mut TestAppContext) {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("TestScene.ma");
+        let (shell, visual_cx) = open_test_shell(cx);
+        shell.update_in(visual_cx, |shell, window, cx| {
+            let (saved, staged) = stage_scene_for_source_lines(shell, &path, window, cx);
+            fs::remove_file(&path).unwrap();
+            shell.run_menu_undo(cx);
+            assert_eq!(command_source_line(shell), Some(saved));
+            shell.run_menu_redo(cx);
+            assert_eq!(command_source_line(shell), Some(staged));
+        });
+    }
+
+    #[gpui::test]
+    fn report_source_lines_clear_on_report_replacement(cx: &mut TestAppContext) {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("TestScene.ma");
+        let (shell, visual_cx) = open_test_shell(cx);
+        shell.update_in(visual_cx, |shell, window, cx| {
+            stage_scene_for_source_lines(shell, &path, window, cx);
+            let row = &mut shell.rows[0];
+            assert!(row.audit_source_lines.is_some());
+            row.set_audit_report(row.current_staged_audit_report().cloned(), None);
+            assert!(row.audit_source_lines.is_none());
+        });
+    }
+
     fn prepare_staged_audit_row(
         shell: &mut GuiShell,
         path: &Path,
@@ -12554,6 +12768,7 @@ mod allowlist_tests {
             staged,
             audit_mode: analyzed.audit_mode,
             staged_audit_report: analyzed.audit_report,
+            audit_source_lines: analyzed.audit_source_lines,
             audit_plan_fingerprint: analyzed.audit_plan_fingerprint,
             staged_paths_report: analyzed.paths_report.unwrap(),
             staged_dump_report: analyzed.dump_report.unwrap(),

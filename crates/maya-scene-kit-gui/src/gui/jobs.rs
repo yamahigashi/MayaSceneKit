@@ -948,6 +948,7 @@ impl GuiShell {
                             if let Staged::SceneEdits { staged_reports, .. } = &mut row.staged {
                                 staged_reports.audit_generation = job.1;
                                 staged_reports.audit_report = Some(analyzed.audit_report);
+                                staged_reports.audit_source_lines = analyzed.audit_source_lines;
                                 staged_reports.audit_plan_fingerprint = Some(analyzed.audit_plan_fingerprint);
                                 staged_reports.audit_mode = Some(analyzed.audit_mode);
                             }
@@ -993,6 +994,7 @@ impl GuiShell {
                     audit_snapshot,
                     audit_mode,
                     elapsed,
+                    audit_source_lines,
                 } = *result;
                 shell.prune_edit_history_for_row_ids(&[row_id]);
                 let findings = audit_report.finding_count() - audit_report.allowed_finding_count();
@@ -1012,6 +1014,7 @@ impl GuiShell {
                 };
                 shell.rows[index].findings = Some(findings);
                 shell.rows[index].set_audit_report(Some(audit_report), audit_file_state);
+                shell.rows[index].audit_source_lines = audit_source_lines;
                 shell.rows[index].audit_plan_fingerprint = Some(audit_plan_fingerprint.clone());
                 shell.rows[index].paths_report = paths_report;
                 shell.rows[index].dump_report = dump_report;
@@ -1052,6 +1055,7 @@ impl GuiShell {
                 staged,
                 audit_mode,
                 staged_audit_report,
+                audit_source_lines,
                 staged_paths_report,
                 staged_dump_report,
                 staged_source_bytes,
@@ -1087,6 +1091,7 @@ impl GuiShell {
                     },
                     staged_reports: Box::new(StagedReports {
                         audit_generation: job.1,
+                        audit_source_lines,
                         source: Some(source),
                         audit_mode: current_plan.then_some(audit_mode), audit_report: Some(staged_audit_report),
                         audit_plan_fingerprint: Some(audit_plan_fingerprint), paths_report: Some(staged_paths_report),
@@ -1153,6 +1158,7 @@ impl GuiShell {
                         if saved_file_is_current && reports.audit_plan_fingerprint.as_deref() == Some(shell.audit_plan_fingerprint.as_str())
                             && let Some(report) = reports.audit_report {
                             shell.rows[index].set_audit_report(Some(report), audit_file_state);
+                            shell.rows[index].audit_source_lines = reports.audit_source_lines;
                             shell.rows[index].audit_plan_fingerprint = reports.audit_plan_fingerprint;
                             if let Some(mode) = reports.audit_mode { shell.rows[index].analyzed_audit_mode = Some(mode); }
                         } else {
