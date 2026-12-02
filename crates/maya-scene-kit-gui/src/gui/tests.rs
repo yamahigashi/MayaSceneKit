@@ -17064,3 +17064,194 @@ fn collect_dialog_matches_cached_menu_eligibility(cx: &mut TestAppContext) {
         }
     });
 }
+
+#[gpui::test]
+fn dialog_probe_limits_wait_and_ignores_late_answer(cx: &mut TestAppContext) {
+    use super::path::background::{PathTaskKind, hold_path_task};
+    let workspace = tempdir().unwrap();
+    let row = variable_test_row(workspace.path(), "Sample.tx");
+    let (shell, visual_cx) = open_test_shell(cx);
+    let release = hold_path_task(PathTaskKind::DialogProbe);
+    visual_cx.update(|window, app| {
+        shell.update(app, |shell, cx| {
+            shell.rows = vec![row];
+            shell.begin_path_edit(vec![(1, 0)], window, cx);
+            shell.select_path_edit_file(window, cx);
+        })
+    });
+    visual_cx.run_until_parked();
+    assert!(!visual_cx.did_prompt_for_paths());
+    visual_cx.update(|window, app| {
+        shell.update(app, |shell, cx| shell.select_path_edit_file(window, cx))
+    });
+    visual_cx.run_until_parked();
+    visual_cx.simulate_path_prompt_selection(|options| {
+        assert!(options.initial_directory.is_none());
+        None
+    });
+    assert!(!visual_cx.did_prompt_for_paths());
+    visual_cx
+        .executor()
+        .advance_clock(Duration::from_millis(201));
+    visual_cx.run_until_parked();
+    visual_cx.simulate_path_prompt_selection(|options| {
+        assert!(options.initial_directory.is_none());
+        None
+    });
+    release();
+    visual_cx.run_until_parked();
+    assert!(!visual_cx.did_prompt_for_paths());
+}
+
+#[gpui::test]
+fn dialog_probe_search_skips_non_directory_candidate(cx: &mut TestAppContext) {
+    use super::path::background::{PathTaskKind, hold_path_task};
+    let workspace = tempdir().unwrap();
+    let mut row = variable_test_row(workspace.path(), "Sample.tx");
+    row.scene_workspace_root = Some(row.path.clone());
+    let (shell, visual_cx) = open_test_shell(cx);
+    let release = hold_path_task(PathTaskKind::DialogProbe);
+    visual_cx.update(|window, app| {
+        shell.update(app, |shell, cx| {
+            shell.rows = vec![row];
+            shell.search_missing_path_files(vec![(1, 0)], window, cx);
+        })
+    });
+    visual_cx.run_until_parked();
+    assert!(!visual_cx.did_prompt_for_paths());
+    release();
+    visual_cx.run_until_parked();
+    visual_cx.simulate_path_prompt_selection(|options| {
+        assert_eq!(options.initial_directory.as_deref(), Some(workspace.path()));
+        None
+    });
+}
+
+#[gpui::test]
+fn picked_file_skips_changed_target_and_uses_uncached_spelling(cx: &mut TestAppContext) {
+    use super::path::background::{PathTaskKind, hold_path_task};
+    let workspace = tempdir().unwrap();
+    let root = workspace.path().to_string_lossy().replace('\\', "/");
+    let mut first = variable_test_row(workspace.path(), &format!("{root}//Sample.tx"));
+    first.path_resolution_cache.clear();
+    let mut second = variable_test_row(workspace.path(), &format!("{root}//Sample.tx"));
+    second.path_resolution_cache.clear();
+    second.id = 2;
+    let selected = workspace.path().join("Example.tx");
+    fs::write(&selected, "").unwrap();
+    let (shell, visual_cx) = open_test_shell(cx);
+    let release = hold_path_task(PathTaskKind::PickFile);
+    visual_cx.update(|window, app| {
+        shell.update(app, |shell, cx| {
+            shell.rows = vec![first, second];
+            shell.begin_path_edit(vec![(1, 0), (2, 0)], window, cx);
+            shell.select_path_edit_file(window, cx);
+        })
+    });
+    visual_cx.run_until_parked();
+    visual_cx.simulate_path_prompt_selection(|_| Some(vec![selected]));
+    visual_cx.run_until_parked();
+    visual_cx.update(|_, app| {
+        shell.update(app, |shell, _| {
+            assert!(shell.rows[1].staged.overrides().is_empty());
+            shell.rows[0].paths_report.as_mut().unwrap().entries[0].value = "TestAsset.tx".into();
+        })
+    });
+    release();
+    visual_cx.run_until_parked();
+    visual_cx.update(|_, app| {
+        let rows = &shell.read(app).rows;
+        assert!(rows[0].staged.overrides().is_empty());
+        assert_eq!(
+            rows[1].staged.overrides().get(&0),
+            Some(&format!("{root}//Example.tx"))
+        );
+    });
+}
+
+#[gpui::test]
+fn search_walk_uses_same_captured_styles_and_roots_as_inline_apply(cx: &mut TestAppContext) {
+    use super::path::background::{PathTaskKind, hold_path_task};
+    let workspace = tempdir().unwrap();
+    let root = workspace.path().to_string_lossy().replace('\\', "/");
+    fs::write(workspace.path().join("workspace.mel"), "").unwrap();
+    let rows = || {
+        [
+            (1, "Sample.ma", "Sample.tx".to_owned()),
+            (2, "Example.ma", format!("{root}//Example.tx")),
+        ]
+        .into_iter()
+        .map(|(id, name, value)| {
+            let scene = workspace.path().join(name);
+            write_single_file_path_scene(&scene, &value);
+            let mut row = test_row(id, &scene);
+            row.paths_report = Some(collect_scene_paths(&scene, PathKind::File).unwrap());
+            row.refresh_path_resolution_cache();
+            row
+        })
+        .collect::<Vec<_>>()
+    };
+    let inline_rows = rows();
+    let production_rows = rows();
+    let folder = workspace.path().join("sourceimages");
+    fs::create_dir(&folder).unwrap();
+    let mut hits = BTreeMap::new();
+    for name in ["Sample.tx", "Example.tx"] {
+        let hit = folder.join(name);
+        fs::write(&hit, "").unwrap();
+        hits.insert(path_search_hit_key(name), hit);
+    }
+    let targets = vec![(1, 0), (2, 0)];
+    let (shell, visual_cx) = open_test_shell(cx);
+    let release = hold_path_task(PathTaskKind::SearchWalk);
+    let expected = visual_cx.update(|window, app| {
+        shell.update(app, |shell, cx| {
+            shell.rows = inline_rows;
+            let search = shell.missing_path_search_targets(&targets);
+            shell.apply_missing_path_file_hits(
+                search,
+                folder.clone(),
+                hits,
+                Duration::ZERO,
+                window,
+                cx,
+            );
+            let expected = shell
+                .rows
+                .iter()
+                .map(|row| row.staged.overrides()[&0].clone())
+                .collect::<Vec<_>>();
+            shell.rows = production_rows;
+            shell.search_missing_path_files(targets, window, cx);
+            expected
+        })
+    });
+    visual_cx.run_until_parked();
+    visual_cx.simulate_path_prompt_selection(|_| Some(vec![folder]));
+    visual_cx.run_until_parked();
+    visual_cx.update(|_, app| {
+        shell.update(app, |shell, _| {
+            for row in &mut shell.rows {
+                row.scene_workspace_root = None;
+            }
+        })
+    });
+    release();
+    visual_cx.run_until_parked();
+    visual_cx.update(|_, app| {
+        let actual = shell
+            .read(app)
+            .rows
+            .iter()
+            .map(|row| row.staged.overrides()[&0].clone())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            expected,
+            vec![
+                "sourceimages/Sample.tx".to_string(),
+                format!("{root}//sourceimages/Example.tx")
+            ]
+        );
+        assert_eq!(actual, expected);
+    });
+}

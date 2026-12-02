@@ -15,6 +15,8 @@ pub(in crate::gui) enum PathTaskKind {
     ResolveFast,
     ResolveUnc,
     SearchWalk,
+    DialogProbe,
+    PickFile,
 }
 
 pub(in crate::gui) fn resolution_lane(value: &str) -> PathTaskKind {
@@ -144,6 +146,77 @@ pub(in crate::gui) fn resolve_path_cache_entries(
                     workspace_relative,
                 },
             )
+        })
+        .collect()
+}
+
+pub(super) enum DialogCandidate {
+    Directory(PathBuf),
+    FileParent(PathBuf),
+    ResolveFileParent {
+        scene: PathBuf,
+        root: Option<PathBuf>,
+        value: String,
+        index: usize,
+    },
+}
+
+pub(super) fn probe_dialog_directory(candidates: Vec<DialogCandidate>) -> Option<PathBuf> {
+    candidates.into_iter().find_map(|candidate| {
+        let file = match candidate {
+            DialogCandidate::Directory(path) => return path.is_dir().then_some(path),
+            DialogCandidate::FileParent(path) => path,
+            DialogCandidate::ResolveFileParent {
+                scene,
+                root,
+                value,
+                index,
+            } => {
+                resolve_path_cache_entries(
+                    &scene,
+                    root.as_deref(),
+                    vec![(index, value)],
+                    &mut SceneResourceResolver::new(),
+                )
+                .remove(&index)?
+                .resolution
+                .resolved_path?
+            }
+        };
+        file.is_file()
+            .then(|| file.parent().map(Path::to_path_buf))
+            .flatten()
+    })
+}
+
+pub(super) fn pick_file_value(
+    executor: &gpui::BackgroundExecutor,
+    selected: PathBuf,
+    root: Option<PathBuf>,
+    style: ScenePathValueStyle,
+) -> gpui::Task<String> {
+    spawn_path_background(executor, PathTaskKind::PickFile, move || {
+        super::write_back_selected_scene_path(&selected, root.as_deref(), style)
+    })
+}
+
+pub(super) fn prepare_search_values(
+    targets: Vec<super::search::MissingPathSearchTarget>,
+    hits: BTreeMap<String, PathBuf>,
+) -> Vec<(super::search::MissingPathSearchTarget, Option<String>)> {
+    targets
+        .into_iter()
+        .map(|target| {
+            let value = hits
+                .get(&path_search_hit_key(&target.file_name))
+                .map(|hit| {
+                    super::write_back_selected_scene_path(
+                        hit,
+                        target.workspace_root.as_deref(),
+                        target.style,
+                    )
+                });
+            (target, value)
         })
         .collect()
 }

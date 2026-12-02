@@ -1,5 +1,6 @@
+use background::{DialogCandidate, PathTaskKind, spawn_path_background};
 use maya_scene_kit_edit::scene::OperationMode;
-use maya_scene_kit_observe::scene::scene_path_literal_style;
+use maya_scene_kit_observe::scene::{scene_path_literal_style, scene_path_value_style};
 
 use super::*;
 
@@ -33,17 +34,57 @@ impl GuiShell {
         )
     }
 
-    fn active_path_edit_value_style(&self, edit_targets: &PathEditTargets) -> ScenePathValueStyle {
-        let Some((row_id, entry_index)) = edit_targets.first().copied() else {
-            return ScenePathValueStyle::PlainRelative;
+    fn path_write_back_style(row: &SceneRow, index: usize, value: &str) -> ScenePathValueStyle {
+        let style = match row.path_entry_state(index) {
+            PathEntryState::Known(entry) => entry.resolution.style,
+            PathEntryState::Pending => scene_path_value_style(value),
         };
-        let Some(row_index) = self.index_of_row_id(row_id) else {
-            return ScenePathValueStyle::PlainRelative;
-        };
-        let Some(value) = self.current_path_value(&self.rows[row_index], entry_index) else {
-            return ScenePathValueStyle::PlainRelative;
-        };
-        scene_path_literal_style(&value)
+        match style {
+            ScenePathValueStyle::Variable => scene_path_literal_style(value),
+            style => style,
+        }
+    }
+
+    fn probe_dialog_candidates(
+        &mut self,
+        candidates: Vec<DialogCandidate>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Task<Option<PathBuf>> {
+        const PATH_DIALOG_PROBE_LIMIT: Duration = Duration::from_millis(200);
+        if candidates.is_empty() || self.path_resolution_refresh_state.dialog_probe_in_flight {
+            return gpui::Task::ready(None);
+        }
+        self.path_resolution_refresh_state.dialog_probe_in_flight = true;
+        let work = spawn_path_background(
+            cx.background_executor(),
+            PathTaskKind::DialogProbe,
+            move || background::probe_dialog_directory(candidates),
+        );
+        let mut answer = cx.spawn(async move |view, cx| {
+            let directory = work.await;
+            let _ = view.update(cx, |shell, _| {
+                shell.path_resolution_refresh_state.dialog_probe_in_flight = false
+            });
+            directory
+        });
+        let mut timer = cx.background_executor().timer(PATH_DIALOG_PROBE_LIMIT);
+        cx.spawn(async move |_, _| {
+            use std::{future::Future, pin::Pin, task::Poll};
+            let result = std::future::poll_fn(|cx| {
+                if let Poll::Ready(directory) = Pin::new(&mut answer).poll(cx) {
+                    return Poll::Ready(Some(directory));
+                }
+                Pin::new(&mut timer).poll(cx).map(|()| None)
+            })
+            .await;
+            match result {
+                Some(directory) => directory,
+                None => {
+                    answer.detach();
+                    None
+                }
+            }
+        })
     }
 
     fn apply_selected_path_edit_file(
@@ -53,60 +94,89 @@ impl GuiShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.with_path_mutations(edit_targets, cx, |shell, edit_targets, cx| {
-            if !path_value_edit_supported_for_edit_targets(&shell.rows, &edit_targets) {
+        self.with_path_mutations(edit_targets, cx, |shell, targets, cx| {
+            if !path_value_edit_supported_for_edit_targets(&shell.rows, &targets) {
                 return;
             }
-            let shared_workspace_root =
-                shared_workspace_root_for_targets(&shell.rows, &edit_targets);
-            let value_style = shell.active_path_edit_value_style(&edit_targets);
-            let next_value = write_back_selected_scene_path(
-                &selected_path,
-                shared_workspace_root.as_deref(),
-                value_style,
-            );
-            let edit_targets = normalize_path_edit_targets(edit_targets);
-            let mut row_targets: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+            let before: BTreeMap<_, _> = targets
+                .iter()
+                .filter_map(|&(id, index)| {
+                    let row = &shell.rows[shell.index_of_row_id(id)?];
+                    Some(((id, index), shell.current_path_value(row, index)?))
+                })
+                .collect();
+            let Some(&(id, index)) = targets.first() else {
+                return;
+            };
+            let Some((row, value)) = shell.index_of_row_id(id).zip(before.get(&(id, index))) else {
+                return;
+            };
+            let style = Self::path_write_back_style(&shell.rows[row], index, value);
+            let root = shared_workspace_root_for_targets(&shell.rows, &targets);
+            let work =
+                background::pick_file_value(cx.background_executor(), selected_path, root, style);
+            let view = cx.entity();
+            window
+                .spawn(cx, async move |cx| {
+                    let next_value = work.await;
+                    let _ = cx.update_window_entity(&view, |shell, window, cx| {
+                        shell.stage_selected_path_value(before, next_value, window, cx);
+                    });
+                })
+                .detach();
+        });
+    }
 
-            for (row_id, entry_index) in &edit_targets {
-                let Some(row_index) = shell.index_of_row_id(*row_id) else {
-                    return;
-                };
-                row_targets
-                    .entry(row_index)
-                    .or_default()
-                    .insert(*entry_index);
-            }
-
-            let mut planned_edits = Vec::<(usize, BTreeMap<usize, String>)>::new();
-            for (row_index, entry_indices) in row_targets {
-                let mut next_overrides = shell.rows[row_index].staged.overrides().clone();
-                for entry_index in entry_indices {
-                    let Some(current_value) =
-                        shell.current_path_value(&shell.rows[row_index], entry_index)
-                    else {
-                        return;
+    fn stage_selected_path_value(
+        &mut self,
+        before: BTreeMap<(u64, usize), String>,
+        next_value: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.with_path_mutations(
+            before.keys().copied().collect(),
+            cx,
+            |shell, targets, cx| {
+                let mut planned = BTreeMap::new();
+                for (id, index) in targets {
+                    let Some(row_index) = shell.index_of_row_id(id) else {
+                        continue;
                     };
-                    if next_value == current_value {
-                        next_overrides.remove(&entry_index);
+                    let row = &shell.rows[row_index];
+                    if !path_value_edit_supported_for_entry(row, index) {
+                        continue;
+                    }
+                    let expected = &before[&(id, index)];
+                    if shell.current_path_value(row, index).as_ref() != Some(expected) {
+                        continue;
+                    }
+                    let overrides = planned
+                        .entry(row_index)
+                        .or_insert_with(|| row.staged.overrides().clone());
+                    if expected == &next_value {
+                        overrides.remove(&index);
                     } else {
-                        next_overrides.insert(entry_index, next_value.clone());
+                        overrides.insert(index, next_value.clone());
                     }
                 }
-                planned_edits.push((row_index, next_overrides));
-            }
+                if planned.is_empty() {
+                    return;
+                }
+                let planned_edits = planned.into_iter().collect();
 
-            if shell
-                .apply_path_override_updates(planned_edits, window, cx)
-                .is_err()
-            {
-                return;
-            }
+                if shell
+                    .apply_path_override_updates(planned_edits, window, cx)
+                    .is_err()
+                {
+                    return;
+                }
 
-            shell.cancel_path_edit(window, cx);
-            shell.refresh_file_table(cx);
-            shell.persist();
-        });
+                shell.cancel_path_edit(window, cx);
+                shell.refresh_file_table(cx);
+                shell.persist();
+            },
+        );
     }
 
     fn open_path_edit_file_dialog(
@@ -120,19 +190,25 @@ impl GuiShell {
         }
         let prompt = self.i18n().text("action.select_file");
         let initial_directory = self.path_edit_initial_directory(&edit_targets);
-        let response = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            initial_directory,
-            prompt: Some(prompt.into()),
-        });
+        let probe = self.probe_dialog_candidates(initial_directory, cx);
         let view = cx.entity();
 
         window
             .spawn(cx, move |cx: &mut AsyncWindowContext| {
                 let mut async_cx = cx.clone();
                 async move {
+                    let initial_directory = probe.await;
+                    let Ok(response) = async_cx.update_window_entity(&view, |_, _, cx| {
+                        cx.prompt_for_paths(PathPromptOptions {
+                            files: true,
+                            directories: false,
+                            multiple: false,
+                            initial_directory,
+                            prompt: Some(prompt.into()),
+                        })
+                    }) else {
+                        return;
+                    };
                     match response.await {
                         Ok(Ok(Some(paths))) => {
                             let selected_path = paths.into_iter().next();
@@ -195,28 +271,35 @@ impl GuiShell {
             .detach();
     }
 
-    fn path_edit_initial_directory(&self, edit_targets: &PathEditTargets) -> Option<PathBuf> {
-        let (row_id, entry_index) = edit_targets.first().copied()?;
-        let row_index = self.index_of_row_id(row_id)?;
-        let row = self.rows.get(row_index)?;
-        let value = self.current_path_value(row, entry_index)?;
-        let resolution = row
-            .path_resolution(entry_index, &value)
-            .cloned()
-            .or_else(|| row.path_resolution_fallback(entry_index, &value));
-
-        resolution
-            .and_then(|resolution| {
-                resolution
-                    .resolved_path
-                    .filter(|path| path.is_file())
-                    .and_then(|path| path.parent().map(Path::to_path_buf))
-            })
-            .or_else(|| {
+    fn path_edit_initial_directory(&self, edit_targets: &PathEditTargets) -> Vec<DialogCandidate> {
+        let Some(&(id, index)) = edit_targets.first() else {
+            return Vec::new();
+        };
+        let Some(row) = self.index_of_row_id(id).map(|i| &self.rows[i]) else {
+            return Vec::new();
+        };
+        let file = match row.path_entry_state(index) {
+            PathEntryState::Known(entry) => entry
+                .resolution
+                .resolved_path
+                .clone()
+                .map(DialogCandidate::FileParent),
+            PathEntryState::Pending => self.current_path_value(row, index).map(|value| {
+                DialogCandidate::ResolveFileParent {
+                    scene: row.path.clone(),
+                    root: row.scene_workspace_root.clone(),
+                    value,
+                    index,
+                }
+            }),
+        };
+        file.into_iter()
+            .chain(
                 row.scene_workspace_root
                     .clone()
-                    .filter(|path| path.is_dir())
-            })
+                    .map(DialogCandidate::Directory),
+            )
+            .collect()
     }
 
     pub(super) fn select_path_edit_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {

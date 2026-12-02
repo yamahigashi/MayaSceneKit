@@ -4,15 +4,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-use maya_scene_kit_observe::scene::scene_path_literal_style;
-
 use super::{
     super::*,
-    background::{PathTaskKind, find_missing_path_file_hits, spawn_path_background},
+    background::{
+        DialogCandidate, PathTaskKind, find_missing_path_file_hits, prepare_search_values,
+        spawn_path_background,
+    },
     helpers::{
         effective_path_value_for_entry, missing_path_entry_file_name,
         path_value_edit_supported_for_entry, shared_workspace_root_for_targets,
-        write_back_selected_scene_path,
     },
     normalize_path_edit_targets,
 };
@@ -22,7 +22,9 @@ pub(in crate::gui) struct MissingPathSearchTarget {
     row_id: u64,
     entry_index: usize,
     before_value: String,
-    file_name: String,
+    pub(super) file_name: String,
+    pub(super) workspace_root: Option<PathBuf>,
+    pub(super) style: ScenePathValueStyle,
 }
 
 pub(in crate::gui) fn path_search_hit_key(file_name: &str) -> String {
@@ -50,13 +52,8 @@ impl GuiShell {
         }
 
         let initial_directory = self.path_search_initial_directory(&edit_targets, &search_targets);
-        let response = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            initial_directory,
-            prompt: Some(self.i18n().text("action.search_missing_files").into()),
-        });
+        let probe = self.probe_dialog_candidates(initial_directory, cx);
+        let prompt = self.i18n().text("action.search_missing_files");
         let view = cx.entity();
         self.begin_file_dialog_ui_block(cx);
 
@@ -65,6 +62,18 @@ impl GuiShell {
                 let executor = cx.background_executor().clone();
                 let mut async_cx = cx.clone();
                 async move {
+                    let initial_directory = probe.await;
+                    let Ok(response) = async_cx.update_window_entity(&view, |_, _, cx| {
+                        cx.prompt_for_paths(PathPromptOptions {
+                            files: false,
+                            directories: true,
+                            multiple: false,
+                            initial_directory,
+                            prompt: Some(prompt.into()),
+                        })
+                    }) else {
+                        return;
+                    };
                     match response.await {
                         Ok(Ok(Some(paths))) => {
                             let selected_folder = paths.into_iter().next();
@@ -110,15 +119,16 @@ impl GuiShell {
                                 .map(|target| target.file_name.clone())
                                 .collect::<BTreeSet<_>>();
                             let started_at = Instant::now();
-                            let hits =
+                            let prepared =
                                 spawn_path_background(&executor, PathTaskKind::SearchWalk, {
                                     let selected_folder = selected_folder.clone();
                                     move || {
-                                        find_missing_path_file_hits(
+                                        let hits = find_missing_path_file_hits(
                                             &selected_folder,
                                             &wanted,
                                             &state,
-                                        )
+                                        );
+                                        prepare_search_values(search_targets, hits)
                                     }
                                 })
                                 .await;
@@ -130,10 +140,9 @@ impl GuiShell {
                                       window: &mut Window,
                                       cx: &mut Context<GuiShell>| {
                                     shell.path_search_in_flight = false;
-                                    shell.apply_missing_path_file_hits(
-                                        search_targets.clone(),
+                                    shell.apply_prepared_search_values(
+                                        prepared,
                                         selected_folder,
-                                        hits,
                                         elapsed,
                                         window,
                                         cx,
@@ -194,10 +203,13 @@ impl GuiShell {
                 if !path_value_edit_supported_for_entry(row, entry_index) {
                     return None;
                 }
+                let before_value = effective_path_value_for_entry(row, entry_index)?;
                 Some(MissingPathSearchTarget {
+                    workspace_root: row.scene_workspace_root.clone(),
+                    style: Self::path_write_back_style(row, entry_index, &before_value),
                     row_id,
                     entry_index,
-                    before_value: effective_path_value_for_entry(row, entry_index)?,
+                    before_value,
                     file_name: missing_path_entry_file_name(row, entry_index)?,
                 })
             })
@@ -208,26 +220,26 @@ impl GuiShell {
         &self,
         edit_targets: &PathEditTargets,
         search_targets: &[MissingPathSearchTarget],
-    ) -> Option<PathBuf> {
-        shared_workspace_root_for_targets(&self.rows, edit_targets)
-            .or_else(|| {
-                let target_edit_targets = search_targets
-                    .iter()
-                    .map(|target| (target.row_id, target.entry_index))
-                    .collect::<Vec<_>>();
-                shared_workspace_root_for_targets(&self.rows, &target_edit_targets)
-            })
-            .filter(|path| path.is_dir())
-            .or_else(|| {
-                search_targets
-                    .first()
-                    .and_then(|target| self.index_of_row_id(target.row_id))
-                    .and_then(|row_index| self.rows.get(row_index))
-                    .and_then(|row| row.path.parent().map(Path::to_path_buf))
-                    .filter(|path| path.is_dir())
-            })
+    ) -> Vec<DialogCandidate> {
+        let root = shared_workspace_root_for_targets(&self.rows, edit_targets).or_else(|| {
+            let targets = search_targets
+                .iter()
+                .map(|target| (target.row_id, target.entry_index))
+                .collect();
+            shared_workspace_root_for_targets(&self.rows, &targets)
+        });
+        let scene_dir = search_targets
+            .first()
+            .and_then(|target| self.index_of_row_id(target.row_id))
+            .and_then(|i| self.rows[i].path.parent())
+            .map(Path::to_path_buf);
+        root.into_iter()
+            .chain(scene_dir)
+            .map(DialogCandidate::Directory)
+            .collect()
     }
 
+    #[cfg(test)]
     pub(in crate::gui) fn apply_missing_path_file_hits(
         &mut self,
         targets: Vec<MissingPathSearchTarget>,
@@ -237,7 +249,24 @@ impl GuiShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let row_ids = targets.iter().map(|target| target.row_id).collect();
+        self.apply_prepared_search_values(
+            prepare_search_values(targets, hits),
+            search_root,
+            elapsed,
+            window,
+            cx,
+        );
+    }
+
+    fn apply_prepared_search_values(
+        &mut self,
+        targets: Vec<(MissingPathSearchTarget, Option<String>)>,
+        search_root: PathBuf,
+        elapsed: Duration,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let row_ids = targets.iter().map(|(target, _)| target.row_id).collect();
         self.with_mutation_targets(row_ids, RowMutation::PathEdit, cx, |shell, indices, cx| {
             let accepted = shell
                 .row_ids_for_indices(&indices)
@@ -245,7 +274,7 @@ impl GuiShell {
                 .collect::<BTreeSet<_>>();
             let targets = targets
                 .into_iter()
-                .filter(|target| accepted.contains(&target.row_id))
+                .filter(|(target, _)| accepted.contains(&target.row_id))
                 .collect::<Vec<_>>();
 
             let total = targets.len();
@@ -254,8 +283,8 @@ impl GuiShell {
             }
 
             let mut row_targets = BTreeMap::<usize, BTreeMap<usize, String>>::new();
-            for target in targets {
-                let Some(hit) = hits.get(&path_search_hit_key(&target.file_name)) else {
+            for (target, value) in targets {
+                let Some(next_value) = value else {
                     continue;
                 };
                 let Some(row_index) = shell.index_of_row_id(target.row_id) else {
@@ -280,11 +309,6 @@ impl GuiShell {
                     continue;
                 }
 
-                let next_value = write_back_selected_scene_path(
-                    hit,
-                    row.scene_workspace_root.as_deref(),
-                    scene_path_literal_style(&current_value),
-                );
                 if next_value == current_value {
                     continue;
                 }

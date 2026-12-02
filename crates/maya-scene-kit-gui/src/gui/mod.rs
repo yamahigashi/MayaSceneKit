@@ -397,6 +397,7 @@ struct AutoAnalyzeRefreshState {
 
 #[derive(Debug, Default)]
 struct PathResolutionRefreshState {
+    dialog_probe_in_flight: bool,
     debounce_generation: u64,
     debounce_pending: bool,
     lanes: BTreeMap<path::background::PathTaskKind, PathResolutionLane>,
@@ -1526,31 +1527,6 @@ impl SceneRow {
             Some(cached) if cached.effective_value == *value => PathEntryState::Known(cached),
             _ => PathEntryState::Pending,
         }
-    }
-
-    fn path_resolution(
-        &self,
-        entry_index: usize,
-        effective_value: &str,
-    ) -> Option<&ScenePathResolution> {
-        if let Some(cached) = self.path_resolution_cache.get(&entry_index) {
-            if cached.effective_value == effective_value {
-                return Some(&cached.resolution);
-            }
-        }
-        None
-    }
-
-    fn path_resolution_fallback(
-        &self,
-        entry_index: usize,
-        effective_value: &str,
-    ) -> Option<ScenePathResolution> {
-        let report = self.display_paths_report()?;
-        report.entries.get(entry_index)?;
-        let context =
-            ScenePathResolutionContext::for_scene(&self.path, self.scene_workspace_root.as_ref());
-        Some(SceneResourceResolver::new().resolve_scene_path_value(effective_value, &context))
     }
 
     fn dirty(&self) -> bool {
