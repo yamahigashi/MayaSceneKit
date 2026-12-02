@@ -105,6 +105,7 @@
   "banner.cache_purged": "已清除缓存",
   "banner.select_files_first": "请先选择文件",
   "banner.workspace_cleared": "已清空工作区",
+  "banner.workspace_folder_checking": "正在检查文件夹",
   "banner.workspace_scan_in_progress": "正在扫描工作区...",
   "banner.cache_restore_in_progress": "正在恢复缓存分析结果 {completed}/{total}",
   "banner.workspace_auto_analyze_completed": "工作区自动分析已完成，共 {count} 个文件，用时 {elapsed}",

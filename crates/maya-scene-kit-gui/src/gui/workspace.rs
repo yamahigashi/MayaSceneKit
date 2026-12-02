@@ -3,6 +3,7 @@ use std::{fs, io};
 use super::*;
 
 struct WorkspaceScanResult {
+    root_is_directory: bool,
     root: PathBuf,
     files: Vec<DiscoveredSceneFile>,
     kind: WorkspaceScanKind,
@@ -225,15 +226,52 @@ impl GuiShell {
             return;
         };
 
-        if !folder.is_dir() {
+        self.workspace_probe_generation = self.workspace_probe_generation.wrapping_add(1);
+        let generation = self.workspace_probe_generation;
+        self.status_message = Some(BannerMessage::WorkspaceFolderChecking);
+        cx.notify();
+        let probe = path::background::spawn_path_background(
+            cx.background_executor(),
+            path::background::PathTaskKind::WorkspaceProbe,
+            move || {
+                let available = folder.is_dir();
+                (folder, available)
+            },
+        );
+        let view = cx.entity();
+        window
+            .spawn(cx, move |cx: &mut AsyncWindowContext| {
+                let mut cx = cx.clone();
+                async move {
+                    let (folder, available) = probe.await;
+                    let _ = cx.update_window_entity(&view, |shell, window, cx| {
+                        shell.apply_recent_folder_probe(generation, folder, available, window, cx);
+                    });
+                }
+            })
+            .detach();
+    }
+
+    pub(super) fn apply_recent_folder_probe(
+        &mut self,
+        generation: u64,
+        folder: PathBuf,
+        available: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace_probe_generation != generation {
+            return;
+        }
+        if available {
+            self.set_workspace_folder(folder, window, cx);
+        } else {
             self.status_message = Some(BannerMessage::Raw(format!(
                 "Recent folder not found: {}",
                 folder.display()
             )));
-            return;
+            cx.notify();
         }
-
-        self.set_workspace_folder(folder, window, cx);
     }
 
     pub(super) fn remove_recent_folder_by_display(
@@ -262,22 +300,26 @@ impl GuiShell {
         if self.block_workspace_change_while_saving(cx) {
             return;
         }
-        let response = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            initial_directory: self
-                .state
-                .workspace_root_path()
-                .filter(|path| path.is_dir()),
-            prompt: Some(self.i18n().text("action.select_folder").into()),
-        });
+        let probe = self.probe_dialog_directory(self.state.workspace_root_path(), cx);
+        let prompt = self.i18n().text("action.select_folder");
         let view = cx.entity();
 
         window
             .spawn(cx, move |cx: &mut AsyncWindowContext| {
                 let mut async_cx = cx.clone();
                 async move {
+                    let initial_directory = probe.await;
+                    let Ok(response) = async_cx.update_window_entity(&view, |_, _, cx| {
+                        cx.prompt_for_paths(PathPromptOptions {
+                            files: false,
+                            directories: true,
+                            multiple: false,
+                            initial_directory,
+                            prompt: Some(prompt.into()),
+                        })
+                    }) else {
+                        return;
+                    };
                     match response.await {
                         Ok(Ok(Some(paths))) => {
                             let folder = paths.into_iter().next();
@@ -366,6 +408,8 @@ impl GuiShell {
     }
 
     pub(super) fn cancel_workspace_scan(&mut self) {
+        self.workspace_probe_generation = self.workspace_probe_generation.wrapping_add(1);
+        self.workspace_scan_state.startup_probe_timed_out = false;
         self.workspace_scan_state.generation = self.workspace_scan_state.generation.wrapping_add(1);
         self.workspace_scan_state.in_flight = false;
         self.workspace_scan_state.kind = WorkspaceScanKind::ReplaceAll;
@@ -389,6 +433,7 @@ impl GuiShell {
         self.workspace_scan_state.in_flight = true;
         self.workspace_scan_state.kind = kind;
         let generation = self.workspace_scan_state.generation;
+        let probe_generation = self.workspace_probe_generation;
         self.state.set_workspace_root(Some(root.clone()));
         if add_recent_input {
             self.add_recent_input(&root, true);
@@ -410,8 +455,15 @@ impl GuiShell {
                     let root_for_scan = root.clone();
                     let result = executor
                         .spawn(async move {
+                            let root_is_directory = root_for_scan.is_dir();
+                            let files = if root_is_directory {
+                                discover_workspace_scene_files(&root_for_scan, &state)
+                            } else {
+                                Vec::new()
+                            };
                             WorkspaceScanResult {
-                                files: discover_workspace_scene_files(&root_for_scan, &state),
+                                root_is_directory,
+                                files,
                                 root: root_for_scan,
                                 kind,
                             }
@@ -425,7 +477,7 @@ impl GuiShell {
                             if shell.workspace_scan_state.generation != generation {
                                 return;
                             }
-                            shell.apply_workspace_scan_result(result, window, cx);
+                            shell.apply_workspace_scan_result(result, probe_generation, window, cx);
                         },
                     );
                 }
@@ -436,11 +488,18 @@ impl GuiShell {
     fn apply_workspace_scan_result(
         &mut self,
         result: WorkspaceScanResult,
+        probe_generation: u64,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.workspace_scan_state.in_flight = false;
         self.workspace_scan_state.kind = result.kind;
+        if std::mem::take(&mut self.workspace_scan_state.startup_probe_timed_out)
+            && !result.root_is_directory
+        {
+            self.show_unavailable_startup_root(&result.root);
+        }
+        let update_status = self.workspace_probe_generation == probe_generation;
         let changed_roots = match result.kind {
             WorkspaceScanKind::ReplaceAll => {
                 let rows = build_rows_from_discovered_files(result.files, &mut self.next_row_id);
@@ -451,10 +510,12 @@ impl GuiShell {
                 self.active_path_edit = None;
                 self.selected_path_rows.clear();
                 self.path_selection_anchor = None;
-                self.status_message = Some(BannerMessage::WorkspaceLoaded {
-                    count: self.rows.len(),
-                    path: result.root,
-                });
+                if update_status {
+                    self.status_message = Some(BannerMessage::WorkspaceLoaded {
+                        count: self.rows.len(),
+                        path: result.root,
+                    });
+                }
                 Vec::new()
             }
             WorkspaceScanKind::Rescan => {
@@ -470,7 +531,9 @@ impl GuiShell {
                 self.active_path_edit = None;
                 self.selected_path_rows.clear();
                 self.path_selection_anchor = None;
-                self.status_message = None;
+                if update_status {
+                    self.status_message = None;
+                }
                 changed_roots
             }
         };

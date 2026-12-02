@@ -105,6 +105,7 @@
   "banner.cache_purged": "Cache purged",
   "banner.select_files_first": "Select files first",
   "banner.workspace_cleared": "Workspace cleared",
+  "banner.workspace_folder_checking": "Checking folder",
   "banner.workspace_scan_in_progress": "Scanning workspace...",
   "banner.cache_restore_in_progress": "Restoring cached analysis {completed}/{total}",
   "banner.workspace_auto_analyze_completed": "Workspace auto analyze completed for {count} file(s) in {elapsed}",

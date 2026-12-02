@@ -18936,3 +18936,245 @@ fn save_confirmation_checks_the_second_reading() {
         );
     }
 }
+
+mod workspace_folder_tests {
+    use super::*;
+    use crate::gui::{
+        MAX_RECENT_FOLDERS,
+        path::background::{PathTaskKind, hold_path_task},
+    };
+
+    #[gpui::test]
+    fn add_folder_waits_for_bounded_directory_probe(cx: &mut TestAppContext) {
+        let dir = tempdir().unwrap();
+        let (shell, cx) = open_test_shell(cx);
+        let release = hold_path_task(PathTaskKind::DialogProbe);
+        shell.update_in(cx, |shell, window, cx| {
+            shell.state = test_state(dir.path(), "");
+            shell.add_folder(window, cx);
+        });
+        cx.run_until_parked();
+        assert!(!cx.did_prompt_for_paths());
+        cx.executor().advance_clock(Duration::from_millis(201));
+        cx.run_until_parked();
+        cx.simulate_path_prompt_selection(|options| {
+            assert!(options.initial_directory.is_none());
+            None
+        });
+        release();
+        cx.run_until_parked();
+        assert!(!cx.did_prompt_for_paths());
+    }
+
+    #[test]
+    fn startup_workspace_probe_returns_ready_answer_and_times_out_silent_sender() {
+        use std::sync::mpsc;
+
+        use crate::gui::shell::{STARTUP_ROOT_PROBE_LIMIT, wait_for_startup_root};
+        for value in [true, false] {
+            let (sender, receiver) = mpsc::channel();
+            sender.send(value).unwrap();
+            assert_eq!(wait_for_startup_root(receiver, Duration::ZERO), Some(value));
+        }
+        let (sender, receiver) = mpsc::channel();
+        let start = std::time::Instant::now();
+        assert_eq!(
+            wait_for_startup_root(receiver, STARTUP_ROOT_PROBE_LIMIT),
+            None
+        );
+        assert!(start.elapsed() >= STARTUP_ROOT_PROBE_LIMIT);
+        drop(sender);
+    }
+
+    #[gpui::test]
+    fn startup_workspace_scan_reports_late_unavailability(cx: &mut TestAppContext) {
+        cx.update(init_gui_app);
+        let dir = tempdir().unwrap();
+        let missing = dir.path().join("Example");
+        for (root, recovery) in [
+            (missing.as_path(), false),
+            (missing.as_path(), true),
+            (dir.path(), false),
+        ] {
+            let available = root == dir.path();
+            let mut entity = None;
+            let (_, visual) = cx.add_window_view(|window, cx| {
+                let menu = TopMenuBar::new(window, cx);
+                crate::gui::shell::SILENT_STARTUP_PROBE.set(!available);
+                let shell = cx.new(|cx| {
+                    GuiShell::new_for_test(
+                        menu,
+                        window,
+                        cx,
+                        test_state(root, ""),
+                        unique_test_analysis_cache_root(),
+                    )
+                });
+                shell.update(cx, |shell, _| {
+                    if recovery {
+                        shell.apply_settings_recovery(Some(&example_settings_recovery(false)));
+                    }
+                    assert!(shell.workspace_scan_active());
+                    assert_eq!(shell.startup_banner_message().is_some(), recovery);
+                    if let Some(message) = shell.startup_banner_message() {
+                        assert!(
+                            !render_banner_message(&shell.i18n(), message).contains("unavailable")
+                        );
+                    }
+                });
+                entity = Some(shell.clone());
+                Root::new(shell, window, cx)
+            });
+            visual.run_until_parked();
+            entity.unwrap().read_with(visual, |shell, _| {
+                assert!(!shell.workspace_scan_active());
+                assert!(shell.rows.is_empty());
+                assert!(!matches!(
+                    shell.status_message,
+                    Some(BannerMessage::WorkspaceLoaded { .. })
+                ));
+                if available {
+                    assert!(shell.startup_banner_message().is_none());
+                } else {
+                    let banner = render_banner_message(
+                        &shell.i18n(),
+                        shell.startup_banner_message().unwrap(),
+                    );
+                    assert!(banner.contains("unavailable"));
+                    assert!(banner.contains(&missing.display().to_string()));
+                    assert_eq!(banner.contains("Example.json"), recovery);
+                }
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn recent_workspace_probe_preserves_workspace_until_answer(cx: &mut TestAppContext) {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let current = root.join("Example.ma");
+        fs::write(&current, "").unwrap();
+        let sample = root.join("Sample");
+        fs::create_dir(&sample).unwrap();
+        let next = sample.join("Sample.ma");
+        fs::write(&next, "").unwrap();
+        let missing = root.join("Example");
+        let (shell, cx) = open_test_shell(cx);
+        shell.update(cx, |shell, _| {
+            shell.state = test_state(root, "");
+            shell.replace_rows(vec![test_row(1, &current)]);
+            shell.add_recent_input(&sample, true);
+            shell.add_recent_input(&missing, true);
+        });
+        for index in [0, 1] {
+            let release = hold_path_task(PathTaskKind::WorkspaceProbe);
+            let recent = shell.update_in(cx, |shell, window, cx| {
+                let recent = shell.state.recent_folders(MAX_RECENT_FOLDERS);
+                shell.open_recent_folder(index, window, cx);
+                recent
+            });
+            cx.run_until_parked();
+            shell.read_with(cx, |shell, _| {
+                assert_eq!(
+                    render_banner_message(&shell.i18n(), shell.status_message.as_ref().unwrap()),
+                    "Checking folder"
+                );
+                assert_eq!(shell.state.workspace_root.as_deref(), Some(root));
+                assert_eq!(shell.rows.len(), 1);
+                assert_eq!(shell.rows[0].path, current);
+                assert_eq!(shell.state.recent_folders(MAX_RECENT_FOLDERS), recent);
+            });
+            release();
+            cx.run_until_parked();
+            shell.read_with(cx, |shell, _| {
+                assert_eq!(shell.rows.len(), 1);
+                if index == 0 {
+                    assert_eq!(
+                        render_banner_message(
+                            &shell.i18n(),
+                            shell.status_message.as_ref().unwrap()
+                        ),
+                        format!("Recent folder not found: {}", missing.display())
+                    );
+                    assert_eq!(shell.state.workspace_root.as_deref(), Some(root));
+                    assert_eq!(shell.rows[0].path, current);
+                    assert_eq!(shell.state.recent_folders(MAX_RECENT_FOLDERS), recent);
+                } else {
+                    assert_eq!(shell.state.workspace_root.as_ref(), Some(&sample));
+                    assert_eq!(shell.rows[0].path, next);
+                }
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn recent_workspace_probe_discards_superseded_answers(cx: &mut TestAppContext) {
+        let dir = tempdir().unwrap();
+        let first = dir.path().join("Example");
+        let second = dir.path().join("Sample");
+        fs::create_dir(&first).unwrap();
+        fs::create_dir(&second).unwrap();
+        let (shell, cx) = open_test_shell(cx);
+        let release = hold_path_task(PathTaskKind::WorkspaceProbe);
+        shell.update_in(cx, |shell, window, cx| {
+            shell.add_recent_input(&second, true);
+            shell.add_recent_input(&first, true);
+            shell.open_recent_folder(0, window, cx);
+            let stale = shell.workspace_probe_generation;
+            shell.open_recent_folder(1, window, cx);
+            shell.apply_recent_folder_probe(stale, first.clone(), true, window, cx);
+            assert!(shell.state.workspace_root.is_none());
+        });
+        release();
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.state.workspace_root.as_ref(), Some(&second))
+        });
+        let release = hold_path_task(PathTaskKind::WorkspaceProbe);
+        shell.update_in(cx, |shell, window, cx| {
+            shell.open_recent_folder(1, window, cx);
+            shell.clear_workspace(window, cx);
+        });
+        release();
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.state.workspace_root.is_none());
+            assert!(matches!(
+                shell.status_message,
+                Some(BannerMessage::WorkspaceCleared)
+            ));
+        });
+    }
+
+    #[gpui::test]
+    fn add_folder_shares_pending_path_dialog_probe(cx: &mut TestAppContext) {
+        let dir = tempdir().unwrap();
+        let row = variable_test_row(dir.path(), "Sample.tx");
+        let (shell, cx) = open_test_shell(cx);
+        let release = hold_path_task(PathTaskKind::DialogProbe);
+        shell.update_in(cx, |shell, window, cx| {
+            shell.state = test_state(dir.path(), "");
+            shell.replace_rows(vec![row]);
+            shell.begin_path_edit(vec![(1, 0)], window, cx);
+            shell.select_path_edit_file(window, cx);
+        });
+        cx.run_until_parked();
+        assert!(!cx.did_prompt_for_paths());
+        shell.update_in(cx, |shell, window, cx| {
+            assert!(shell.path_resolution_refresh_state.dialog_probe_in_flight);
+            shell.add_folder(window, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_path_prompt_selection(|options| {
+            assert!(options.directories);
+            assert!(options.initial_directory.is_none());
+            None
+        });
+        release();
+        cx.run_until_parked();
+        cx.simulate_path_prompt_selection(|options| {
+            assert!(options.files);
+            None
+        });
+    }
+}

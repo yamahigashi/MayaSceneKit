@@ -274,6 +274,8 @@ struct GuiShell {
     workspace_auto_analyze_started_at: Option<Instant>,
     file_table_viewport_range: Range<usize>,
     workspace_scan_state: WorkspaceScanState,
+    workspace_probe_generation: u64,
+    unavailable_startup_root: Option<PathBuf>,
     cache_restore_generation: u64,
     cache_restore_state: CacheRestoreState,
     cache_write_generation: u64,
@@ -358,6 +360,7 @@ enum WorkspaceScanKind {
 
 #[derive(Debug, Default)]
 struct WorkspaceScanState {
+    startup_probe_timed_out: bool,
     generation: u64,
     in_flight: bool,
     kind: WorkspaceScanKind,
@@ -1217,6 +1220,7 @@ enum BannerMessage {
     },
     PersistFailed(String),
     CachePurged,
+    WorkspaceFolderChecking,
     WorkspaceLoaded {
         count: usize,
         path: PathBuf,

@@ -21,6 +21,7 @@ pub(in crate::gui) enum PathTaskKind {
     ResolveUnc,
     SearchWalk,
     DialogProbe,
+    WorkspaceProbe,
     PickFile,
     Collect,
     CollectDialogCheck,

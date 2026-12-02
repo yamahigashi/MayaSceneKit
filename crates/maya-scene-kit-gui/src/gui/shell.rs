@@ -2,9 +2,67 @@ use maya_scene_kit_edit::scene::{MaterializeOptions, OperationMode};
 
 use super::*;
 
+pub(super) const STARTUP_ROOT_PROBE_LIMIT: Duration = Duration::from_millis(200);
+
+pub(super) fn wait_for_startup_root(
+    receiver: std::sync::mpsc::Receiver<bool>,
+    limit: Duration,
+) -> Option<bool> {
+    receiver.recv_timeout(limit).ok()
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static SILENT_STARTUP_PROBE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn probe_startup_root(root: PathBuf) -> Option<bool> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    #[cfg(not(test))]
+    std::thread::spawn(move || {
+        let _ = sender.send(root.is_dir());
+    });
+    #[cfg(test)]
+    if !SILENT_STARTUP_PROBE.replace(false) {
+        sender.send(root.is_dir()).unwrap();
+    }
+    wait_for_startup_root(receiver, STARTUP_ROOT_PROBE_LIMIT)
+}
+
 impl GuiShell {
     pub(super) fn startup_banner_message(&self) -> Option<&BannerMessage> {
         self.startup_banner.as_ref().map(|(_, message)| message)
+    }
+
+    fn unavailable_root_message(&self, root: &Path) -> String {
+        self.i18n().format(
+            "banner.workspace_unavailable",
+            &[("path", root.display().to_string())],
+        )
+    }
+
+    pub(super) fn show_unavailable_startup_root(&mut self, root: &Path) {
+        self.unavailable_startup_root = Some(root.to_owned());
+        let unavailable = self.unavailable_root_message(root);
+        let i18n = self.i18n();
+        let append = |slot: &mut Option<(StartupBannerImportance, BannerMessage)>| {
+            if let Some((_, previous)) = slot {
+                let text = helpers::render_banner_message(&i18n, previous);
+                *previous = BannerMessage::Raw(format!("{text}\n{unavailable}"));
+            } else {
+                *slot = Some((
+                    StartupBannerImportance::Warning,
+                    BannerMessage::Raw(unavailable.clone()),
+                ));
+            }
+        };
+        if matches!(
+            self.startup_banner,
+            Some((StartupBannerImportance::PathVariables, _))
+        ) {
+            append(&mut self.prior_startup_banner);
+        }
+        append(&mut self.startup_banner);
     }
 
     pub(super) fn dismiss_startup_banner(&mut self) {
@@ -53,17 +111,9 @@ impl GuiShell {
     ) {
         if let Some(recovery) = recovery {
             let mut message = recovery.banner(&self.i18n());
-            if let Some(root) = self
-                .state
-                .workspace_root
-                .as_ref()
-                .filter(|root| !root.is_dir())
-            {
+            if let Some(root) = &self.unavailable_startup_root {
                 message.push('\n');
-                message.push_str(&self.i18n().format(
-                    "banner.workspace_unavailable",
-                    &[("path", root.display().to_string())],
-                ));
+                message.push_str(&self.unavailable_root_message(root));
             }
             let importance = if recovery.saving_disabled {
                 self.settings_save_disabled_path = Some(recovery.path.clone());
@@ -404,6 +454,8 @@ impl GuiShell {
             completed_edit_history: BTreeMap::new(),
             workspace_auto_analyze_started_at: None,
             file_table_viewport_range: 0..0,
+            workspace_probe_generation: 0,
+            unavailable_startup_root: None,
             workspace_scan_state: WorkspaceScanState::default(),
             cache_restore_generation: 0,
             cache_restore_state: CacheRestoreState::default(),
@@ -459,16 +511,12 @@ impl GuiShell {
             _subscriptions: subscriptions,
         };
         if let Some(root) = shell.state.workspace_root_path() {
-            if root.is_dir() {
-                shell.rescan_workspace_with_current_settings(window, cx);
-            } else {
-                shell.show_startup_banner(
-                    StartupBannerImportance::Warning,
-                    BannerMessage::Raw(shell.i18n().format(
-                        "banner.workspace_unavailable",
-                        &[("path", root.display().to_string())],
-                    )),
-                );
+            match probe_startup_root(root.clone()) {
+                Some(false) => shell.show_unavailable_startup_root(&root),
+                answer => {
+                    shell.rescan_workspace_with_current_settings(window, cx);
+                    shell.workspace_scan_state.startup_probe_timed_out = answer.is_none();
+                }
             }
         } else {
             shell.start_progressive_cache_restore(window, cx);

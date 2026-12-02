@@ -2435,6 +2435,7 @@ pub(super) fn render_banner_message(i18n: &I18n, message: &BannerMessage) -> Str
             text
         }
         BannerMessage::CachePurged => i18n.text("banner.cache_purged"),
+        BannerMessage::WorkspaceFolderChecking => i18n.text("banner.workspace_folder_checking"),
         BannerMessage::WorkspaceLoaded { count, path } => i18n.format(
             "banner.workspace_loaded",
             &[

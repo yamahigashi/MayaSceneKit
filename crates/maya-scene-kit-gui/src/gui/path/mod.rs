@@ -46,6 +46,20 @@ impl GuiShell {
         }
     }
 
+    pub(in crate::gui) fn probe_dialog_directory(
+        &mut self,
+        directory: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Task<Option<PathBuf>> {
+        self.probe_dialog_candidates(
+            directory
+                .into_iter()
+                .map(DialogCandidate::Directory)
+                .collect(),
+            cx,
+        )
+    }
+
     fn probe_dialog_candidates(
         &mut self,
         candidates: Vec<DialogCandidate>,

@@ -105,6 +105,7 @@
   "banner.cache_purged": "キャッシュを削除しました",
   "banner.select_files_first": "先にファイルを選択してください",
   "banner.workspace_cleared": "ワークスペースをクリアしました",
+  "banner.workspace_folder_checking": "フォルダーを確認中",
   "banner.workspace_scan_in_progress": "ワークスペースを走査しています...",
   "banner.cache_restore_in_progress": "キャッシュ解析結果を復元中 {completed}/{total}",
   "banner.workspace_auto_analyze_completed": "ワークスペース全体の自動解析が {count} 件で完了しました（{elapsed}）",
