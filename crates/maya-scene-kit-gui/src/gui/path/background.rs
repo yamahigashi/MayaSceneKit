@@ -17,6 +17,8 @@ pub(in crate::gui) enum PathTaskKind {
     SearchWalk,
     DialogProbe,
     PickFile,
+    Collect,
+    CollectDialogCheck,
 }
 
 pub(in crate::gui) fn resolution_lane(value: &str) -> PathTaskKind {
@@ -33,6 +35,7 @@ type Gate = std::sync::Arc<std::sync::Mutex<(bool, Vec<std::task::Waker>)>>;
 #[cfg(test)]
 thread_local! {
     static GATES: std::cell::RefCell<BTreeMap<PathTaskKind, Gate>> = Default::default();
+    pub(in crate::gui) static COLLECT_CHECK_INPUTS: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
     pub(in crate::gui) static RESOLVED_ENTRIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -286,6 +289,56 @@ pub(in crate::gui) fn find_missing_path_file_hits(
     }
 
     hits
+}
+
+pub(super) struct CollectSource {
+    pub row_id: u64,
+    pub entry_index: usize,
+    pub value: String,
+    pub path: PathBuf,
+}
+
+pub(super) struct CollectedFiles {
+    pub root: PathBuf,
+    pub destination: PathBuf,
+    pub result: PathCollectResult,
+    pub entries: Vec<(PathCollectPlan, String)>,
+}
+
+pub(super) fn collect_files(
+    sources: Vec<CollectSource>,
+    root: PathBuf,
+    destination: PathBuf,
+    mode: PathCollectRewriteMode,
+    invalid_folder: String,
+) -> Result<CollectedFiles, String> {
+    if !super::path_collect_destination_supports_rewrite_mode(&destination, &root, mode) {
+        return Err(invalid_folder);
+    }
+    let mut plans = Vec::with_capacity(sources.len());
+    let mut values = Vec::with_capacity(sources.len());
+    for source in sources {
+        let name = source
+            .path
+            .file_name()
+            .ok_or_else(|| format!("path has no file name: {}", source.path.display()))?;
+        let path = destination.join(name);
+        plans.push(PathCollectPlan {
+            row_id: source.row_id,
+            entry_index: source.entry_index,
+            next_value: super::collected_path_rewrite_value(&path, &root, mode),
+            source_path: source.path,
+            destination_path: path,
+        });
+        values.push(source.value);
+    }
+    let result = collect_target_files(&plans)?;
+    Ok(CollectedFiles {
+        root,
+        destination,
+        result,
+        entries: plans.into_iter().zip(values).collect(),
+    })
 }
 
 pub(in crate::gui) fn collect_target_files(

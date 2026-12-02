@@ -398,6 +398,7 @@ struct AutoAnalyzeRefreshState {
 #[derive(Debug, Default)]
 struct PathResolutionRefreshState {
     dialog_probe_in_flight: bool,
+    collect_check_in_flight: bool,
     debounce_generation: u64,
     debounce_pending: bool,
     lanes: BTreeMap<path::background::PathTaskKind, PathResolutionLane>,
@@ -1078,8 +1079,19 @@ enum PathCollectRewriteMode {
     PlainRelative,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CollectValidity {
+    Checking,
+    Ok,
+    Invalid,
+}
+
 #[derive(Clone, Debug)]
 struct PathCollectDialogState {
+    destination: Option<PathBuf>,
+    validity: CollectValidity,
+    generation: u64,
+    check_ready: bool,
     edit_targets: PathEditTargets,
     rewrite_mode: PathCollectRewriteMode,
     workspace_root: PathBuf,
@@ -1186,6 +1198,12 @@ enum BannerMessage {
         elapsed: Duration,
     },
     WorkspaceCleared,
+    PathCollectCompleted {
+        copied: usize,
+        reused: usize,
+        staged: usize,
+        skipped: usize,
+    },
     PathConversionPending {
         staged: usize,
         pending: usize,

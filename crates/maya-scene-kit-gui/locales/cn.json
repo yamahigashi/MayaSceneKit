@@ -73,6 +73,7 @@
   "banner.dump_requires_single_selection": "导出要求仅选择一个文件",
   "banner.path_conversion_pending": "已转换 {staged} 项，仍在检查 {pending} 项",
   "banner.inline_path_edit_failed": "内联路径编辑失败：{error}",
+  "banner.path_collect_result": "已复制 {copied} 个文件，复用 {reused} 个文件，改写 {staged} 项，跳过 {skipped} 个已更改或不可用的条目。",
   "banner.path_collect_folder_invalid": "请输入文件夹路径。",
   "banner.path_collect_requires_workspace": "文件收集需要一个共享工作区。",
   "banner.path_search_completed": "已找到 {found}/{total} 个缺失路径文件。",

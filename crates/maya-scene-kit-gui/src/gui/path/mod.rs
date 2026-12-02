@@ -12,6 +12,7 @@ mod helpers;
 mod search;
 mod table_state;
 
+#[cfg(test)]
 pub(super) use background::collect_target_files;
 #[cfg(test)]
 pub(super) use background::find_missing_path_file_hits;
@@ -716,6 +717,16 @@ impl GuiShell {
         );
     }
 
+    fn collect_action_in_progress(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.path_search_in_flight {
+            self.status_message = Some(BannerMessage::Raw(
+                self.i18n().text("banner.path_search_in_progress"),
+            ));
+            cx.notify();
+        }
+        self.path_search_in_flight
+    }
+
     pub(super) fn collect_path_targets_to_folder(
         &mut self,
         edit_targets: PathEditTargets,
@@ -724,176 +735,145 @@ impl GuiShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if rewrite_mode == PathCollectRewriteMode::CopyOnly {
-            self.collect_path_targets(edit_targets, destination_folder, rewrite_mode, window, cx);
-        } else {
-            self.with_path_mutations(edit_targets, cx, |shell, edit_targets, cx| {
-                shell.collect_path_targets(
-                    edit_targets,
-                    destination_folder,
-                    rewrite_mode,
-                    window,
-                    cx,
-                );
-            });
-        }
-    }
-
-    fn collect_path_targets(
-        &mut self,
-        edit_targets: PathEditTargets,
-        destination_folder: PathBuf,
-        rewrite_mode: PathCollectRewriteMode,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let edit_targets = normalize_path_edit_targets(edit_targets);
-        if edit_targets.is_empty() {
+        if self.collect_action_in_progress(cx) {
             return;
         }
-        let Some(workspace_root) = shared_workspace_root_for_targets(&self.rows, &edit_targets)
-        else {
+        let targets = normalize_path_edit_targets(edit_targets);
+        if targets.is_empty() {
+            return;
+        }
+        let Some(root) = shared_workspace_root_for_targets(&self.rows, &targets) else {
             self.status_message = Some(BannerMessage::Raw(
                 self.i18n().text("banner.path_collect_requires_workspace"),
             ));
             cx.notify();
             return;
         };
-        if !path_collect_destination_supports_rewrite_mode(
-            &destination_folder,
-            &workspace_root,
-            rewrite_mode,
-        ) {
-            self.status_message = Some(BannerMessage::Raw(
-                self.i18n().text("banner.path_collect_folder_invalid"),
-            ));
-            cx.notify();
+        if !rewrite_mode.can_collect(&self.rows, &targets) {
             return;
         }
-        if !rewrite_mode.can_collect(&self.rows, &edit_targets) {
+        let Some(sources) = targets
+            .into_iter()
+            .map(|(row_id, entry_index)| {
+                let row = &self.rows[self.index_of_row_id(row_id)?];
+                Some(background::CollectSource {
+                    row_id,
+                    entry_index,
+                    value: self.current_path_value(row, entry_index)?,
+                    path: resolved_target_file_path_for_entry(row, entry_index)?,
+                })
+            })
+            .collect::<Option<Vec<_>>>()
+        else {
             return;
-        }
-
-        let mut plans = Vec::new();
-        for (row_id, entry_index) in edit_targets {
-            let Some(row_index) = self.index_of_row_id(row_id) else {
-                continue;
-            };
-            let Some(source_path) =
-                resolved_target_file_path_for_entry(&self.rows[row_index], entry_index)
-            else {
-                continue;
-            };
-            let Some(file_name) = source_path.file_name() else {
-                self.status_message = Some(BannerMessage::Raw(format!(
-                    "path has no file name: {}",
-                    source_path.display()
-                )));
-                cx.notify();
-                return;
-            };
-            let destination_path = destination_folder.join(file_name);
-            let next_value =
-                collected_path_rewrite_value(&destination_path, &workspace_root, rewrite_mode);
-            plans.push(PathCollectPlan {
-                row_id,
-                entry_index,
-                row_index,
-                source_path,
-                destination_path,
-                next_value,
-            });
-        }
-
-        if plans.is_empty() {
-            return;
-        }
-
-        let result = match collect_target_files(&plans) {
-            Ok(result) => result,
-            Err(err) => {
-                self.status_message = Some(BannerMessage::Raw(err));
-                cx.notify();
-                return;
-            }
         };
+        self.path_search_in_flight = true;
+        let invalid = self.i18n().text("banner.path_collect_folder_invalid");
+        let work =
+            spawn_path_background(cx.background_executor(), PathTaskKind::Collect, move || {
+                background::collect_files(sources, root, destination_folder, rewrite_mode, invalid)
+            });
+        let view = cx.entity();
+        window
+            .spawn(cx, async move |cx| {
+                let result = work.await;
+                let _ = cx.update_window_entity(&view, |shell, window, cx| {
+                    shell.path_search_in_flight = false;
+                    match result {
+                        Ok(files) => shell.finish_collect(files, rewrite_mode, window, cx),
+                        Err(error) => shell.status_message = Some(BannerMessage::Raw(error)),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+    }
 
-        if rewrite_mode == PathCollectRewriteMode::CopyOnly {
-            self.record_job(
-                "path-collect",
-                workspace_root,
-                Some(destination_folder),
-                format!("{} file(s) copied, {} reused", result.copied, result.reused),
-                false,
-            );
-            self.persist();
-            cx.notify();
-            return;
-        }
-
-        let mut row_targets: BTreeMap<usize, Vec<&PathCollectPlan>> = BTreeMap::new();
-        for plan in &plans {
-            row_targets.entry(plan.row_index).or_default().push(plan);
-        }
-
-        let mut planned_edits = Vec::new();
-        for (row_index, row_plans) in row_targets {
-            let mut next_overrides = self.rows[row_index].staged.overrides().clone();
-            for plan in row_plans {
-                let Some(current_value) =
-                    self.current_path_value(&self.rows[row_index], plan.entry_index)
-                else {
+    fn finish_collect(
+        &mut self,
+        files: background::CollectedFiles,
+        mode: PathCollectRewriteMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut planned = BTreeMap::new();
+        let mut skipped = 0;
+        let mut attempted = Vec::new();
+        if mode != PathCollectRewriteMode::CopyOnly {
+            for (plan, expected) in files.entries {
+                let Some(i) = self.index_of_row_id(plan.row_id) else {
+                    skipped += 1;
                     continue;
                 };
-                if plan.next_value == current_value {
-                    next_overrides.remove(&plan.entry_index);
+                let row = &self.rows[i];
+                if !path_value_edit_supported_for_entry(row, plan.entry_index)
+                    || self.current_path_value(row, plan.entry_index).as_ref() != Some(&expected)
+                {
+                    skipped += 1;
+                    continue;
+                }
+                if plan.next_value == expected
+                    && !row.staged.overrides().contains_key(&plan.entry_index)
+                {
+                    continue;
+                }
+                let overrides = planned
+                    .entry(i)
+                    .or_insert_with(|| row.staged.overrides().clone());
+                if plan.next_value == expected {
+                    overrides.remove(&plan.entry_index);
                 } else {
-                    next_overrides.insert(plan.entry_index, plan.next_value.clone());
+                    overrides.insert(plan.entry_index, plan.next_value);
+                }
+                attempted.push((
+                    i,
+                    plan.entry_index,
+                    row.staged.overrides().get(&plan.entry_index).cloned(),
+                ));
+            }
+        }
+        let mut apply_reported_error = false;
+        if !planned.is_empty() {
+            match self.apply_path_override_updates(planned.into_iter().collect(), window, cx) {
+                Ok(skipped_rows) => apply_reported_error = skipped_rows > 0,
+                Err(error) => {
+                    self.status_message = Some(BannerMessage::InlinePathEditFailed(error));
+                    return;
                 }
             }
-            planned_edits.push((row_index, next_overrides));
+            self.refresh_file_table(cx);
         }
-
-        let planned_edits = planned_edits
-            .into_iter()
-            .filter(|(row_index, next_overrides)| {
-                self.rows[*row_index].staged.overrides() != next_overrides
+        let staged = attempted
+            .iter()
+            .filter(|(row, index, previous)| {
+                self.rows[*row].staged.overrides().get(index) != previous.as_ref()
             })
-            .collect::<Vec<_>>();
-
-        if planned_edits.is_empty() {
-            self.record_job(
-                "path-collect",
-                workspace_root,
-                Some(destination_folder),
-                format!("{} file(s) copied, {} reused", result.copied, result.reused),
-                false,
-            );
-            self.persist();
-            cx.notify();
-            return;
+            .count();
+        skipped += attempted.len() - staged;
+        let copied = files.result.copied;
+        let reused = files.result.reused;
+        let mut summary = format!("{copied} file(s) copied, {reused} reused");
+        if staged > 0 || skipped > 0 {
+            summary.push_str(&format!(", {staged} path(s) staged"));
         }
-
-        if let Err(err) = self.apply_path_override_updates(planned_edits, window, cx) {
-            self.status_message = Some(BannerMessage::InlinePathEditFailed(err));
-            return;
+        if skipped > 0 {
+            summary.push_str(&format!(", {skipped} skipped"));
         }
-
         self.record_job(
             "path-collect",
-            workspace_root,
-            Some(destination_folder),
-            format!(
-                "{} file(s) copied, {} reused, {} path(s) staged",
-                result.copied,
-                result.reused,
-                plans.len()
-            ),
+            files.root,
+            Some(files.destination),
+            summary,
             false,
         );
-        self.refresh_file_table(cx);
-        self.persist();
-        cx.notify();
+        if !apply_reported_error {
+            self.status_message = Some(BannerMessage::PathCollectCompleted {
+                copied,
+                reused,
+                staged,
+                skipped,
+            });
+        }
     }
 
     pub(super) fn begin_path_edit(

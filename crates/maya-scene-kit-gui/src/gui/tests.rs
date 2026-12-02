@@ -9991,7 +9991,6 @@ fn collect_target_files_reuses_matching_destination_and_rejects_conflict() {
     let reused = collect_target_files(&[PathCollectPlan {
         row_id: 1,
         entry_index: 0,
-        row_index: 0,
         source_path: source.clone(),
         destination_path: matching_destination,
         next_value: "sourceimages/source.tx".to_string(),
@@ -10003,7 +10002,6 @@ fn collect_target_files_reuses_matching_destination_and_rejects_conflict() {
     let err = collect_target_files(&[PathCollectPlan {
         row_id: 1,
         entry_index: 0,
-        row_index: 0,
         source_path: source,
         destination_path: conflicting_destination,
         next_value: "sourceimages/source.tx".to_string(),
@@ -10021,7 +10019,6 @@ fn collect_target_files_reuses_self_copy_without_destination_read() {
     let reused = collect_target_files(&[PathCollectPlan {
         row_id: 1,
         entry_index: 0,
-        row_index: 0,
         source_path: source.clone(),
         destination_path: source,
         next_value: "source.tx".to_string(),
@@ -10046,7 +10043,6 @@ fn collect_target_files_rejects_duplicate_basenames_with_different_contents() {
         PathCollectPlan {
             row_id: 1,
             entry_index: 0,
-            row_index: 0,
             source_path: first,
             destination_path: destination.clone(),
             next_value: "sourceimages/hero.tx".to_string(),
@@ -10054,7 +10050,6 @@ fn collect_target_files_rejects_duplicate_basenames_with_different_contents() {
         PathCollectPlan {
             row_id: 1,
             entry_index: 1,
-            row_index: 0,
             source_path: second,
             destination_path: destination,
             next_value: "sourceimages/hero.tx".to_string(),
@@ -17421,4 +17416,271 @@ fn rescan_refreshes_only_rows_with_a_changed_workspace_root(cx: &mut TestAppCont
         );
     });
     release();
+}
+
+#[gpui::test]
+fn collect_background_preserves_edits_and_row_identity(cx: &mut TestAppContext) {
+    use super::path::background::{PathTaskKind, hold_path_task};
+    let root = tempdir().unwrap();
+    fs::write(root.path().join("workspace.mel"), "").unwrap();
+    let dest = root.path().join("sourceimages");
+    let rows = ["Example", "Sample", "TestAsset", "TestScene"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, name)| {
+            let file = format!("{name}.tx");
+            fs::write(root.path().join(&file), name).unwrap();
+            let scene = root.path().join(format!("{name}.ma"));
+            write_single_file_path_scene(&scene, &file);
+            let mut row = test_row(i as u64 + 1, &scene);
+            row.paths_report = Some(collect_scene_paths(&scene, PathKind::File).unwrap());
+            row.refresh_path_resolution_cache();
+            row
+        })
+        .collect();
+    let (shell, visual) = open_test_shell(cx);
+    let release = hold_path_task(PathTaskKind::Collect);
+    visual.update(|window, app| {
+        shell.update(app, |shell, cx| {
+            shell.rows = rows;
+            let targets = vec![(1, 0), (2, 0), (3, 0), (4, 0)];
+            shell.collect_path_targets_to_folder(
+                targets, dest.clone(), PathCollectRewriteMode::PlainRelative, window, cx,
+            );
+            assert!(!dest.exists());
+            assert!(shell.rows.iter().all(|row| row.staged.overrides().is_empty()));
+            shell.rows.remove(1);
+            shell.rows.reverse();
+            let edit = BTreeMap::from([(0, "SampleEdit.tx".into())]);
+            shell.apply_path_override_updates(vec![(0, edit)], window, cx).unwrap();
+            let busy = shell.i18n().text("banner.path_search_in_progress");
+            shell.status_message = None;
+            shell.collect_path_targets_to_folder(
+                vec![(1, 0)], dest.clone(), PathCollectRewriteMode::CopyOnly, window, cx,
+            );
+            assert!(matches!(&shell.status_message, Some(super::BannerMessage::Raw(message)) if message == &busy));
+            shell.status_message = None;
+            shell.search_missing_path_files(vec![(1, 0)], window, cx);
+            assert!(matches!(&shell.status_message, Some(super::BannerMessage::Raw(message)) if message == &busy));
+        });
+    });
+    release();
+    visual.run_until_parked();
+    visual.update(|_, app| {
+        let shell = shell.read(app);
+        for name in ["Example", "Sample", "TestAsset", "TestScene"] {
+            assert_eq!(
+                fs::read_to_string(dest.join(format!("{name}.tx"))).unwrap(),
+                name
+            );
+        }
+        assert_eq!(shell.rows[0].staged.overrides()[&0], "SampleEdit.tx");
+        assert_eq!(
+            shell.rows[1].staged.overrides()[&0],
+            "sourceimages/TestAsset.tx"
+        );
+        assert_eq!(
+            shell.rows[2].staged.overrides()[&0],
+            "sourceimages/Example.tx"
+        );
+        assert!(matches!(
+            shell.status_message,
+            Some(super::BannerMessage::PathCollectCompleted {
+                copied: 4,
+                reused: 0,
+                staged: 2,
+                skipped: 2
+            })
+        ));
+        assert!(
+            shell.state.job_history[0]
+                .summary
+                .contains("4 file(s) copied, 0 reused, 2 path(s) staged")
+        );
+    });
+}
+
+#[gpui::test]
+fn collect_background_copy_only_records_completion(cx: &mut TestAppContext) {
+    use super::path::background::{PathTaskKind, hold_path_task};
+    let root = tempdir().unwrap();
+    fs::write(root.path().join("Sample.tx"), "Sample").unwrap();
+    let row = variable_test_row(root.path(), "Sample.tx");
+    let dest = root.path().join("sourceimages");
+    let (shell, visual) = open_test_shell(cx);
+    let release = hold_path_task(PathTaskKind::Collect);
+    visual.update(|window, app| {
+        shell.update(app, |shell, cx| {
+            shell.rows = vec![row];
+            shell.collect_path_targets_to_folder(
+                vec![(1, 0)],
+                dest.clone(),
+                PathCollectRewriteMode::CopyOnly,
+                window,
+                cx,
+            );
+            assert!(!dest.exists());
+        })
+    });
+    release();
+    visual.run_until_parked();
+    visual.update(|_, app| {
+        let shell = shell.read(app);
+        assert_eq!(
+            fs::read_to_string(dest.join("Sample.tx")).unwrap(),
+            "Sample"
+        );
+        assert!(shell.rows[0].staged.overrides().is_empty());
+        assert_eq!(
+            shell.state.job_history[0].summary,
+            "1 file(s) copied, 0 reused"
+        );
+    });
+}
+
+#[gpui::test]
+fn collect_background_dialog_checks_latest_input(cx: &mut TestAppContext) {
+    use gpui_component::WindowExt;
+
+    use super::path::background::{COLLECT_CHECK_INPUTS, PathTaskKind, hold_path_task};
+    let root = tempdir().unwrap();
+    let outside = tempdir().unwrap();
+    fs::write(root.path().join("Sample.tx"), "").unwrap();
+    let row = variable_test_row(root.path(), "Sample.tx");
+    let (shell, visual) = open_test_shell(cx);
+    let release = hold_path_task(PathTaskKind::CollectDialogCheck);
+    COLLECT_CHECK_INPUTS.with_borrow_mut(Vec::clear);
+    visual.update(|window, app| {
+        shell.update(app, |shell, cx| {
+            shell.rows = vec![row];
+            shell.open_path_collect_dialog(
+                vec![(1, 0)],
+                PathCollectRewriteMode::PlainRelative,
+                window,
+                cx,
+            );
+            assert!(shell.path_collect_dialog_can_apply());
+        })
+    });
+    let input = visual.update(|_, app| {
+        shell
+            .read(app)
+            .path_collect_dialog
+            .as_ref()
+            .unwrap()
+            .folder_input
+            .clone()
+    });
+    for (i, path) in [
+        outside.path().join("Sample"),
+        outside.path().join("Example"),
+        root.path().join("sourceimages"),
+        outside.path().join("TestAsset"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        visual.update(|window, app| {
+            input.update(app, |input, cx| {
+                input.set_value(path.to_string_lossy().into_owned(), window, cx)
+            })
+        });
+        visual.run_until_parked();
+        visual.update(|_, app| {
+            let shell = shell.read(app);
+            assert_eq!(shell.path_collect_dialog_can_apply(), i == 2);
+            assert_eq!(
+                shell.path_collect_dialog.as_ref().unwrap().validity,
+                if i == 2 {
+                    super::CollectValidity::Ok
+                } else {
+                    super::CollectValidity::Checking
+                }
+            );
+        });
+        visual.executor().advance_clock(Duration::from_millis(50));
+        visual.run_until_parked();
+        COLLECT_CHECK_INPUTS
+            .with_borrow(|inputs| assert_eq!(inputs.as_slice(), &[outside.path().join("Sample")]));
+    }
+    release();
+    visual.run_until_parked();
+    COLLECT_CHECK_INPUTS.with_borrow(|inputs| {
+        assert_eq!(
+            inputs.as_slice(),
+            &[
+                outside.path().join("Sample"),
+                outside.path().join("TestAsset")
+            ]
+        )
+    });
+    visual.update(|_, app| {
+        assert_eq!(
+            shell
+                .read(app)
+                .path_collect_dialog
+                .as_ref()
+                .unwrap()
+                .validity,
+            super::CollectValidity::Invalid
+        )
+    });
+    let release = hold_path_task(PathTaskKind::CollectDialogCheck);
+    visual.update(|window, app| {
+        input.update(app, |input, cx| {
+            input.set_value(outside.path().to_string_lossy().into_owned(), window, cx)
+        })
+    });
+    visual.run_until_parked();
+    visual.executor().advance_clock(Duration::from_millis(50));
+    visual.run_until_parked();
+    visual.update(|window, app| {
+        shell.update(app, |shell, cx| {
+            shell.clear_path_collect_dialog_state(cx);
+            window.close_dialog(cx);
+            shell.open_path_collect_dialog(
+                vec![(1, 0)],
+                PathCollectRewriteMode::PlainRelative,
+                window,
+                cx,
+            );
+        })
+    });
+    release();
+    visual.run_until_parked();
+    visual.update(|_, app| assert!(shell.read(app).path_collect_dialog_can_apply()));
+    #[cfg(unix)]
+    {
+        let alias = outside.path().join("ExampleAlias");
+        std::os::unix::fs::symlink(root.path(), &alias).unwrap();
+        let destination = alias.join("sourceimages");
+        visual.update(|window, app| {
+            let input = shell
+                .read(app)
+                .path_collect_dialog
+                .as_ref()
+                .unwrap()
+                .folder_input
+                .clone();
+            input.update(app, |input, cx| {
+                input.set_value(destination.to_string_lossy().into_owned(), window, cx)
+            });
+        });
+        visual.run_until_parked();
+        visual.executor().advance_clock(Duration::from_millis(50));
+        visual.run_until_parked();
+        fs::remove_file(alias).unwrap();
+        visual.update(|window, app| {
+            shell.update(app, |shell, cx| {
+                assert!(shell.path_collect_dialog_can_apply());
+                shell.apply_path_collect_dialog(window, cx);
+            })
+        });
+        visual.run_until_parked();
+        visual.update(|_,app|{
+            let shell = shell.read(app);
+            assert!(matches!(&shell.status_message,Some(super::BannerMessage::Raw(message)) if *message == shell.i18n().text("banner.path_collect_folder_invalid")));
+        });
+        assert!(!destination.exists());
+    }
 }

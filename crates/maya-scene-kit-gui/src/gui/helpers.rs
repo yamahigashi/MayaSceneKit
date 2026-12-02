@@ -2391,6 +2391,20 @@ pub(super) fn render_banner_message(i18n: &I18n, message: &BannerMessage) -> Str
             ],
         ),
         BannerMessage::WorkspaceCleared => i18n.text("banner.workspace_cleared"),
+        BannerMessage::PathCollectCompleted {
+            copied,
+            reused,
+            staged,
+            skipped,
+        } => i18n.format(
+            "banner.path_collect_result",
+            &[
+                ("copied", copied.to_string()),
+                ("reused", reused.to_string()),
+                ("staged", staged.to_string()),
+                ("skipped", skipped.to_string()),
+            ],
+        ),
         BannerMessage::PathConversionPending { staged, pending } => i18n.format(
             "banner.path_conversion_pending",
             &[

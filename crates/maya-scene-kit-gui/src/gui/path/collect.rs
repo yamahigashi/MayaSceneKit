@@ -164,7 +164,6 @@ pub(in crate::gui) fn path_collect_destination_supports_rewrite_mode(
 pub(in crate::gui) struct PathCollectPlan {
     pub row_id: u64,
     pub entry_index: usize,
-    pub row_index: usize,
     pub source_path: PathBuf,
     pub destination_path: PathBuf,
     pub next_value: String,

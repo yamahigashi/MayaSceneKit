@@ -73,6 +73,7 @@
   "banner.dump_requires_single_selection": "Dump requires one selected file",
   "banner.path_conversion_pending": "{staged} converted, {pending} still being checked",
   "banner.inline_path_edit_failed": "Inline path edit failed: {error}",
+  "banner.path_collect_result": "Copied {copied}, reused {reused}, rewrote {staged}, skipped {skipped} changed or unavailable entries.",
   "banner.path_collect_folder_invalid": "Enter a folder path.",
   "banner.path_collect_requires_workspace": "File collection requires one shared workspace.",
   "banner.path_search_completed": "Found {found}/{total} missing path file(s).",

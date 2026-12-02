@@ -12,6 +12,9 @@ impl GuiShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.collect_action_in_progress(cx) {
+            return;
+        }
         let edit_targets = normalize_path_edit_targets(edit_targets);
         if edit_targets.is_empty() {
             return;
@@ -41,7 +44,22 @@ impl GuiShell {
                 .placeholder(placeholder)
                 .default_value(scene_path_string(&default_folder))
         });
+        cx.subscribe(&input, |shell, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change)
+                && shell
+                    .path_collect_dialog
+                    .as_ref()
+                    .is_some_and(|dialog| dialog.folder_input == input)
+            {
+                shell.collect_input_changed(cx);
+            }
+        })
+        .detach();
         self.path_collect_dialog = Some(PathCollectDialogState {
+            destination: Some(default_folder),
+            validity: CollectValidity::Ok,
+            generation: 0,
+            check_ready: false,
             edit_targets,
             rewrite_mode,
             workspace_root,
@@ -60,58 +78,144 @@ impl GuiShell {
         cx.notify();
     }
 
-    pub(in crate::gui) fn path_collect_dialog_destination_path(&self, cx: &App) -> Option<PathBuf> {
-        let dialog = self.path_collect_dialog.as_ref()?;
-        let input_value = dialog.folder_input.read(cx).value();
-        let destination =
-            parse_path_collect_folder_input(input_value.as_ref(), dialog.workspace_root.as_path())?;
-        path_collect_destination_supports_rewrite_mode(
-            &destination,
+    fn collect_input_changed(&mut self, cx: &mut Context<Self>) {
+        let Some(dialog) = &mut self.path_collect_dialog else {
+            return;
+        };
+        dialog.generation += 1;
+        dialog.check_ready = false;
+        dialog.destination = parse_path_collect_folder_input(
+            &dialog.folder_input.read(cx).value(),
             &dialog.workspace_root,
-            dialog.rewrite_mode,
-        )
-        .then_some(destination)
-    }
-
-    pub(in crate::gui) fn path_collect_dialog_initial_directory(
-        &self,
-        cx: &App,
-    ) -> Option<PathBuf> {
-        let dialog = self.path_collect_dialog.as_ref()?;
-        let input_value = dialog.folder_input.read(cx).value();
-        parse_path_collect_folder_input(input_value.as_ref(), dialog.workspace_root.as_path())
-            .filter(|path| path.is_dir())
-            .or_else(|| {
-                dialog
-                    .workspace_root
-                    .is_dir()
-                    .then(|| dialog.workspace_root.clone())
+        );
+        dialog.validity = match &dialog.destination {
+            None => CollectValidity::Invalid,
+            Some(path)
+                if matches!(
+                    dialog.rewrite_mode,
+                    PathCollectRewriteMode::CopyOnly | PathCollectRewriteMode::Absolute
+                ) || path.starts_with(&dialog.workspace_root) =>
+            {
+                CollectValidity::Ok
+            }
+            Some(_) => CollectValidity::Checking,
+        };
+        if dialog.validity == CollectValidity::Checking {
+            let id = dialog.folder_input.entity_id();
+            let generation = dialog.generation;
+            let timer = cx.background_executor().timer(Duration::from_millis(33));
+            cx.spawn(async move |view, cx| {
+                timer.await;
+                let _ = view.update(cx, |shell, cx| {
+                    if let Some(dialog) = &mut shell.path_collect_dialog
+                        && dialog.folder_input.entity_id() == id
+                        && dialog.generation == generation
+                    {
+                        dialog.check_ready = true;
+                        shell.start_collect_dialog_check(cx);
+                    }
+                });
             })
+            .detach();
+        }
+        cx.notify();
     }
 
-    pub(in crate::gui) fn path_collect_dialog_can_apply(&self, cx: &App) -> bool {
-        self.path_collect_dialog_destination_path(cx).is_some()
+    fn start_collect_dialog_check(&mut self, cx: &mut Context<Self>) {
+        if self.path_resolution_refresh_state.collect_check_in_flight {
+            return;
+        }
+        let Some(dialog) = &mut self.path_collect_dialog else {
+            return;
+        };
+        if !std::mem::take(&mut dialog.check_ready) {
+            return;
+        }
+        let Some(path) = dialog.destination.clone() else {
+            return;
+        };
+        let id = dialog.folder_input.entity_id();
+        let generation = dialog.generation;
+        let mode = dialog.rewrite_mode;
+        let root = dialog.workspace_root.clone();
+        self.path_resolution_refresh_state.collect_check_in_flight = true;
+        #[cfg(test)]
+        super::background::COLLECT_CHECK_INPUTS.with_borrow_mut(|inputs| inputs.push(path.clone()));
+        let check = super::spawn_path_background(
+            cx.background_executor(),
+            super::PathTaskKind::CollectDialogCheck,
+            move || path_collect_destination_supports_rewrite_mode(&path, &root, mode),
+        );
+        cx.spawn(async move |view, cx| {
+            let valid = check.await;
+            let _ = view.update(cx, |shell, cx| {
+                shell.path_resolution_refresh_state.collect_check_in_flight = false;
+                if let Some(dialog) = &mut shell.path_collect_dialog
+                    && dialog.folder_input.entity_id() == id
+                    && dialog.generation == generation
+                    && dialog.rewrite_mode == mode
+                {
+                    dialog.validity = if valid {
+                        CollectValidity::Ok
+                    } else {
+                        CollectValidity::Invalid
+                    };
+                    cx.notify();
+                }
+                shell.start_collect_dialog_check(cx);
+            });
+        })
+        .detach();
+    }
+
+    pub(in crate::gui) fn path_collect_dialog_can_apply(&self) -> bool {
+        self.path_collect_dialog
+            .as_ref()
+            .is_some_and(|d| d.validity == CollectValidity::Ok)
     }
 
     fn open_path_collect_folder_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.path_collect_dialog.is_none() {
+        let Some(dialog) = &self.path_collect_dialog else {
             self.schedule_file_dialog_ui_unblock(window, cx);
             return;
-        }
-
-        let response = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            initial_directory: self.path_collect_dialog_initial_directory(cx),
-            prompt: Some(self.i18n().text("action.select_folder").into()),
-        });
+        };
+        let id = dialog.folder_input.entity_id();
+        let candidates = parse_path_collect_folder_input(
+            &dialog.folder_input.read(cx).value(),
+            &dialog.workspace_root,
+        )
+        .into_iter()
+        .chain([dialog.workspace_root.clone()])
+        .map(super::DialogCandidate::Directory)
+        .collect();
+        let probe = self.probe_dialog_candidates(candidates, cx);
         let view = cx.entity();
-
         window
             .spawn(cx, move |cx: &mut AsyncWindowContext| {
                 let mut async_cx = cx.clone();
                 async move {
+                    let initial_directory = probe.await;
+                    let Ok(Some(response)) =
+                        async_cx.update_window_entity(&view, |shell, window, cx| {
+                            if shell
+                                .path_collect_dialog
+                                .as_ref()
+                                .is_none_or(|dialog| dialog.folder_input.entity_id() != id)
+                            {
+                                shell.schedule_file_dialog_ui_unblock(window, cx);
+                                return None;
+                            }
+                            Some(cx.prompt_for_paths(PathPromptOptions {
+                                files: false,
+                                directories: true,
+                                multiple: false,
+                                initial_directory,
+                                prompt: Some(shell.i18n().text("action.select_folder").into()),
+                            }))
+                        })
+                    else {
+                        return;
+                    };
                     match response.await {
                         Ok(Ok(Some(paths))) => {
                             let selected_folder = paths.into_iter().next();
@@ -122,6 +226,7 @@ impl GuiShell {
                                       cx: &mut Context<GuiShell>| {
                                     if let (Some(dialog), Some(selected_folder)) =
                                         (&shell.path_collect_dialog, selected_folder)
+                                        && dialog.folder_input.entity_id() == id
                                     {
                                         let value = scene_path_string(&selected_folder);
                                         dialog.folder_input.update(cx, |input, cx| {
@@ -200,7 +305,10 @@ impl GuiShell {
         let Some(dialog) = self.path_collect_dialog.clone() else {
             return;
         };
-        let Some(destination_folder) = self.path_collect_dialog_destination_path(cx) else {
+        let Some(destination_folder) = dialog
+            .destination
+            .filter(|_| self.path_collect_dialog_can_apply())
+        else {
             self.status_message = Some(BannerMessage::Raw(
                 self.i18n().text("banner.path_collect_folder_invalid"),
             ));
@@ -228,7 +336,7 @@ fn build_path_collect_dialog(
     let shell = view.read(cx);
     let i18n = shell.i18n();
     let dialog_state = shell.path_collect_dialog.clone();
-    let can_apply = shell.path_collect_dialog_can_apply(cx);
+    let can_apply = shell.path_collect_dialog_can_apply();
     let title = dialog_state
         .as_ref()
         .map(|state| match state.rewrite_mode {
@@ -260,7 +368,7 @@ fn build_path_collect_dialog(
             move |_, _, _, cx| {
                 let shell = view.read(cx);
                 let i18n = shell.i18n();
-                let can_apply = shell.path_collect_dialog_can_apply(cx);
+                let can_apply = shell.path_collect_dialog_can_apply();
                 vec![
                     Button::new("path-collect-cancel")
                         .label(i18n.text("action.cancel"))
@@ -356,10 +464,18 @@ fn build_path_collect_dialog(
                 )
                 .when(!can_apply, |this| {
                     this.child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(0x8a3a32))
-                            .child(i18n.text("banner.path_collect_folder_invalid")),
+                        div().text_sm().text_color(rgb(0x8a3a32)).child(
+                            i18n.text(
+                                if dialog_state
+                                    .as_ref()
+                                    .is_some_and(|d| d.validity == CollectValidity::Checking)
+                                {
+                                    "label.path_checking"
+                                } else {
+                                    "banner.path_collect_folder_invalid"
+                                },
+                            ),
+                        ),
                     )
                 }),
         )

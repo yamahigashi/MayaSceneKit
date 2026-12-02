@@ -73,6 +73,7 @@
   "banner.dump_requires_single_selection": "Dump は単一選択のファイルでのみ実行できます",
   "banner.path_conversion_pending": "{staged} 件を変換、{pending} 件を確認中",
   "banner.inline_path_edit_failed": "インラインのパス編集に失敗しました: {error}",
+  "banner.path_collect_result": "コピー {copied} 件、再利用 {reused} 件、パス変更 {staged} 件、変更済みまたは編集できないためスキップ {skipped} 件。",
   "banner.path_collect_folder_invalid": "フォルダパスを入力してください。",
   "banner.path_collect_requires_workspace": "ファイル収集には共通のワークスペースが必要です。",
   "banner.path_search_completed": "見つかった不足パスのファイル: {found}/{total}",
