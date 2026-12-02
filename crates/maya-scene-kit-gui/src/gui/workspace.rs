@@ -779,6 +779,53 @@ impl GuiShell {
         self.schedule_staged_audit_jobs(cx);
     }
 
+    fn request_dump_targets(&mut self, selected: &[usize], cx: &mut Context<Self>) {
+        use super::path::background::{PathTaskKind, dump_owner_offsets, spawn_path_background};
+
+        for &index in selected {
+            let row = &self.rows[index];
+            let Some(report) = row.display_dump_report() else {
+                continue;
+            };
+            let request = (row.id, row.dump_generation);
+            if row.dump_owner_forms.is_some()
+                || !dump_is_binary(row)
+                || self
+                    .path_resolution_refresh_state
+                    .dump_target_requests
+                    .contains(&request)
+                || !report
+                    .script_entries
+                    .iter()
+                    .any(|entry| dump_audit_target(row, entry).is_none())
+            {
+                continue;
+            }
+            self.path_resolution_refresh_state
+                .dump_target_requests
+                .insert(request);
+            #[cfg(test)]
+            {
+                self.path_resolution_refresh_state.dump_target_tasks_started += 1;
+            }
+            let path = row.path.clone();
+            let expected = row.audit_file_state;
+            let entries = report.script_entries.clone();
+            let task = spawn_path_background(
+                cx.background_executor(),
+                PathTaskKind::SceneDumpTargets,
+                move || dump_owner_offsets(&path, expected, &entries),
+            );
+            cx.spawn(async move |view, cx| {
+                let offsets = task.await;
+                let _ = view.update(cx, |shell, cx| {
+                    shell.apply_dump_target_answer(request, offsets, cx)
+                });
+            })
+            .detach();
+        }
+    }
+
     fn request_saved_source_lines(&mut self, selected: &[usize], cx: &mut Context<Self>) {
         use super::path::background::{
             PathTaskKind, saved_scene_source_lines, spawn_path_background,
@@ -845,6 +892,7 @@ impl GuiShell {
         }
         let selected = self.selected_indices();
         self.request_saved_source_lines(&selected, cx);
+        self.request_dump_targets(&selected, cx);
         self.audit_allowed_total = count_allowed_findings(&self.rows, &selected);
         self.audit_all_rows =
             build_audit_result_rows(&self.rows, &selected, &self.audit_allowlist, &self.i18n());

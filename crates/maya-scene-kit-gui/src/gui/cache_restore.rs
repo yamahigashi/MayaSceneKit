@@ -264,7 +264,7 @@ impl GuiShell {
             if let Some(snapshot) = update.observe_snapshot {
                 if row.paths_report.is_none() || row.dump_report.is_none() {
                     row.paths_report = Some(snapshot.paths_report);
-                    row.dump_report = Some(snapshot.dump_report);
+                    row.set_dump_report(Some(snapshot.dump_report));
                     row.invalidate_path_resolution_state();
                     changed_row_ids.insert(update.row_id);
                 }

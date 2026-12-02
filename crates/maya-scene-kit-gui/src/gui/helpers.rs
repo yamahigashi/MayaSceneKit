@@ -150,7 +150,7 @@ fn build_dump_info_rows(row: &SceneRow, report: &SceneDumpReport) -> Vec<AuditRe
         });
     }
     for (script_index, entry) in report.script_entries.iter().enumerate() {
-        let clean_target = dump_script_clean_target(row, entry);
+        let clean_target = dump_script_clean_target(row, script_index, entry);
         let clean_state = audit_row_clean_state(row, clean_target.as_ref());
         rows.push(AuditResultRow {
             allowed: None,
@@ -192,49 +192,53 @@ fn build_dump_info_rows(row: &SceneRow, report: &SceneDumpReport) -> Vec<AuditRe
     rows
 }
 
-fn dump_script_clean_target(
-    row: &SceneRow,
-    entry: &ScriptNodeEntry,
-) -> Option<ExecutionCleanTarget> {
-    row.display_audit_report()
-        .as_ref()
-        .and_then(|report| {
-            report
-                .surfaces
-                .iter()
-                .find(|surface| {
-                    surface.origin.surface_kind == ExecutionSurfaceKind::ScriptNodeBody
-                        && surface.origin.node_name.as_deref() == Some(entry.name.as_str())
-                })
-                .and_then(|surface| clean_target_for_execution_origin(&surface.origin))
-        })
-        .or_else(|| dump_script_mb_owner_form_target(row, entry))
-        .or_else(|| {
-            Some(ExecutionCleanTarget::ScriptNode {
-                node_name: entry.name.clone(),
-            })
-        })
+pub(super) fn dump_is_binary(row: &SceneRow) -> bool {
+    [
+        row.display_dump_report().map(|report| report.scene_format),
+        row.audit_report.as_ref().map(|report| report.scene_format),
+        row.paths_report.as_ref().map(|report| report.scene_format),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|format| *format != SceneFormat::Unknown)
+    .or_else(|| detect_format(&row.path))
+        == Some(SceneFormat::Mb)
 }
 
-fn dump_script_mb_owner_form_target(
+pub(super) fn dump_audit_target(
     row: &SceneRow,
     entry: &ScriptNodeEntry,
 ) -> Option<ExecutionCleanTarget> {
-    let body = entry.body.trim_end_matches('\n').trim();
-    collect_raw_chunks(&row.path)
-        .ok()?
-        .into_iter()
-        .find(|chunk| {
-            if chunk.trace_form != "SCRP" {
-                return false;
-            }
-            let payload_text = String::from_utf8_lossy(&chunk.payload);
-            payload_text.contains(&entry.name) || (!body.is_empty() && payload_text.contains(body))
+    row.display_audit_report()?
+        .surfaces
+        .iter()
+        .find(|surface| {
+            surface.origin.surface_kind == ExecutionSurfaceKind::ScriptNodeBody
+                && surface.origin.node_name.as_deref() == Some(entry.name.as_str())
         })
-        .map(|chunk| ExecutionCleanTarget::MbOwnerForm {
-            form: chunk.trace_form,
-            node_offset: chunk.trace_node_offset,
-        })
+        .and_then(|surface| clean_target_for_execution_origin(&surface.origin))
+}
+
+fn dump_script_clean_target(
+    row: &SceneRow,
+    index: usize,
+    entry: &ScriptNodeEntry,
+) -> Option<ExecutionCleanTarget> {
+    if let Some(target) = dump_audit_target(row, entry) {
+        return Some(target);
+    }
+    if dump_is_binary(row) {
+        let offsets = row.dump_owner_forms.as_ref()?;
+        if let Some(&Some(node_offset)) = offsets.get(index) {
+            return Some(ExecutionCleanTarget::MbOwnerForm {
+                form: "SCRP".into(),
+                node_offset,
+            });
+        }
+    }
+    Some(ExecutionCleanTarget::ScriptNode {
+        node_name: entry.name.clone(),
+    })
 }
 
 fn dump_require_clean_target(require: &SceneDumpRequireEntry) -> Option<ExecutionCleanTarget> {

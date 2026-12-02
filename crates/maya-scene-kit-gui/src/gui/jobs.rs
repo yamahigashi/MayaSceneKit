@@ -1017,7 +1017,7 @@ impl GuiShell {
                 shell.rows[index].audit_source_lines = audit_source_lines;
                 shell.rows[index].audit_plan_fingerprint = Some(audit_plan_fingerprint.clone());
                 shell.rows[index].paths_report = paths_report;
-                shell.rows[index].dump_report = dump_report;
+                shell.rows[index].set_dump_report(dump_report);
                 shell.rows[index].analyzed_audit_mode = Some(audit_mode);
                 shell.rows[index].staged = Staged::None;
                 shell.rows[index].applied_replace_preview = None;
@@ -1167,12 +1167,12 @@ impl GuiShell {
                             shell.rows[index].findings = None;
                             shell.rows[index].mark_analysis_stale();
                         }
-                        if let Some(report) = reports.dump_report.filter(|_| saved_file_is_current) { shell.rows[index].dump_report = Some(report); }
+                        if let Some(report) = reports.dump_report.filter(|_| saved_file_is_current) { shell.rows[index].set_dump_report(Some(report)); }
                     }
                 }
                 if !is_ascii {
                     if !saved_file_is_current {
-                        shell.rows[index].dump_report = None;
+                        shell.rows[index].set_dump_report(None);
                     }
                     if saved_paths_report.is_none() || !saved_file_is_current { shell.rows[index].mark_analysis_stale(); }
                     shell.rows[index].paths_report = saved_paths_report.filter(|_| saved_file_is_current);

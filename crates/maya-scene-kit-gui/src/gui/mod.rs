@@ -414,6 +414,9 @@ struct AutoAnalyzeRefreshState {
 
 #[derive(Debug, Default)]
 struct PathResolutionRefreshState {
+    dump_target_requests: BTreeSet<(u64, u64)>,
+    #[cfg(test)]
+    dump_target_tasks_started: usize,
     source_line_requests: BTreeSet<(u64, AuditReportIdentity)>,
     #[cfg(test)]
     source_line_tasks_started: usize,
@@ -909,6 +912,8 @@ struct SceneRow {
     staged_audit_recheck: Option<StagedAuditRecheck>,
     paths_report: Option<ScenePathsReport>,
     dump_report: Option<SceneDumpReport>,
+    dump_generation: u64,
+    dump_owner_forms: Option<Vec<Option<usize>>>,
     analyzed_audit_mode: Option<AuditModePreference>,
     replace_changes: Option<PathReplaceChanges>,
     audit_plan_fingerprint: Option<String>,
@@ -1460,6 +1465,8 @@ impl SceneRow {
             staged_audit_recheck: None,
             paths_report: None,
             dump_report: None,
+            dump_generation: 0,
+            dump_owner_forms: None,
             analyzed_audit_mode: None,
             replace_changes: None,
             staged: Staged::None,
@@ -1473,6 +1480,12 @@ impl SceneRow {
             replace_generation: 0,
             replace_artifact_generation: None,
         }
+    }
+
+    fn set_dump_report(&mut self, report: Option<SceneDumpReport>) {
+        self.dump_report = report;
+        self.dump_generation += 1;
+        self.dump_owner_forms = None;
     }
 
     fn set_audit_report(&mut self, report: Option<AuditReport>, file_state: Option<GuiFileState>) {
@@ -1932,6 +1945,30 @@ enum RowJobResult {
 }
 
 impl GuiShell {
+    fn apply_dump_target_answer(
+        &mut self,
+        request: (u64, u64),
+        offsets: Vec<Option<usize>>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self
+            .path_resolution_refresh_state
+            .dump_target_requests
+            .remove(&request)
+        {
+            return;
+        }
+        let Some(&index) = self.row_id_to_index.get(&request.0) else {
+            return;
+        };
+        let row = &mut self.rows[index];
+        if row.dump_generation == request.1 {
+            row.dump_owner_forms = Some(offsets);
+            self.refresh_audit_table(cx);
+            cx.notify();
+        }
+    }
+
     fn apply_source_line_answer(
         &mut self,
         request: (u64, AuditReportIdentity),

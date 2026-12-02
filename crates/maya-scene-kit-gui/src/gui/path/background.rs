@@ -4,7 +4,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use maya_scene_kit_observe::scene::{SceneResourceResolver, path_relative_to_root};
+use maya_scene_kit_observe::scene::{
+    SceneResourceResolver, path_relative_to_root, scripts::ScriptNodeEntry,
+};
 
 use super::{
     super::*,
@@ -24,6 +26,42 @@ pub(in crate::gui) enum PathTaskKind {
     CollectDialogCheck,
     EditCheck,
     SceneSourceLines,
+    SceneDumpTargets,
+}
+
+pub(in crate::gui) fn dump_owner_offsets(
+    path: &Path,
+    expected: Option<GuiFileState>,
+    entries: &[ScriptNodeEntry],
+) -> Vec<Option<usize>> {
+    let Ok(before) = GuiFileState::read(path) else {
+        return Vec::new();
+    };
+    if expected.is_some_and(|state| state != before) {
+        return Vec::new();
+    }
+    let Ok(chunks) = collect_raw_chunks(path) else {
+        return Vec::new();
+    };
+    if GuiFileState::read(path).ok() != Some(before) {
+        return Vec::new();
+    }
+    entries
+        .iter()
+        .map(|entry| {
+            let body = entry.body.trim();
+            chunks
+                .iter()
+                .find(|chunk| {
+                    if chunk.trace_form != "SCRP" {
+                        return false;
+                    }
+                    let text = String::from_utf8_lossy(&chunk.payload);
+                    text.contains(&entry.name) || (!body.is_empty() && text.contains(body))
+                })
+                .map(|chunk| chunk.trace_node_offset)
+        })
+        .collect()
 }
 
 pub(in crate::gui) fn saved_scene_source_lines(

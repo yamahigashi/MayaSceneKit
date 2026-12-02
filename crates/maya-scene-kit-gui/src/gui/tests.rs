@@ -12617,6 +12617,181 @@ mod allowlist_tests {
         path::background::{PathTaskKind, hold_path_task, read_scene_source_lines},
     };
 
+    fn write_example_script_mb(path: &Path, body: &str) {
+        fn chunk(tag: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+            let mut bytes = tag.to_vec();
+            bytes.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+            bytes.extend_from_slice(payload);
+            bytes.resize(bytes.len().next_multiple_of(4), 0);
+            bytes
+        }
+        let mut script = b"SCRP".to_vec();
+        script.extend(chunk(b"CREA", b"ExampleScriptNode\0"));
+        script.extend(chunk(b"STR ", format!("b\0\0{body}\0").as_bytes()));
+        let mut scene = b"Maya".to_vec();
+        scene.extend(chunk(b"FOR4", &script));
+        fs::write(path, chunk(b"FOR4", &scene)).unwrap();
+    }
+
+    fn install_dump_only_row(shell: &mut GuiShell, path: &Path) {
+        let result = analyze(path, &shell.audit_plan);
+        let mut row = test_row(1, path);
+        row.audit_file_state = result.audit_file_state;
+        row.dump_report = result.dump_report;
+        row.selected = true;
+        shell.replace_rows(vec![row]);
+    }
+
+    fn displayed_script_target(shell: &GuiShell) -> Option<ExecutionCleanTarget> {
+        shell
+            .audit_all_rows
+            .iter()
+            .find(|row| row.key.item_kind == AuditResultItemKind::DumpScriptNode)
+            .unwrap()
+            .clean_target
+            .clone()
+    }
+
+    #[gpui::test]
+    fn dump_owner_form_waits_and_survives_scene_removal(cx: &mut TestAppContext) {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("Example.mb");
+        write_example_script_mb(&path, "Example");
+        let (shell, visual_cx) = open_test_shell(cx);
+        let release = hold_path_task(PathTaskKind::SceneDumpTargets);
+        let expected = shell.update_in(visual_cx, |shell, _, cx| {
+            install_dump_only_row(shell, &path);
+            let entry = &shell.rows[0].dump_report.as_ref().unwrap().script_entries[0];
+            let body = entry.body.trim();
+            let chunk = crate::gui::collect_raw_chunks(&path)
+                .unwrap()
+                .into_iter()
+                .find(|chunk| {
+                    let text = String::from_utf8_lossy(&chunk.payload);
+                    chunk.trace_form == "SCRP"
+                        && (text.contains(&entry.name) || (!body.is_empty() && text.contains(body)))
+                })
+                .unwrap();
+            for _ in 0..10 {
+                shell.refresh_audit_table(cx);
+                assert_eq!(displayed_script_target(shell), None);
+            }
+            assert_eq!(
+                shell
+                    .path_resolution_refresh_state
+                    .dump_target_tasks_started,
+                1
+            );
+            ExecutionCleanTarget::MbOwnerForm {
+                form: chunk.trace_form,
+                node_offset: chunk.trace_node_offset,
+            }
+        });
+        release();
+        visual_cx.run_until_parked();
+        shell.update_in(visual_cx, |shell, _, cx| {
+            assert_eq!(displayed_script_target(shell).as_ref(), Some(&expected));
+            fs::remove_file(&path).unwrap();
+            shell.refresh_audit_table(cx);
+            assert_eq!(displayed_script_target(shell), Some(expected));
+            assert_eq!(
+                shell
+                    .path_resolution_refresh_state
+                    .dump_target_tasks_started,
+                1
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn dump_ascii_target_is_immediate_even_after_removal(cx: &mut TestAppContext) {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("Example.ma");
+        fs::write(&path, SCENE).unwrap();
+        let (shell, visual_cx) = open_test_shell(cx);
+        shell.update_in(visual_cx, |shell, _, cx| {
+            install_dump_only_row(shell, &path);
+            write_example_script_mb(&path, "Example");
+            for remove in [false, true] {
+                if remove {
+                    fs::remove_file(&path).unwrap();
+                }
+                shell.refresh_audit_table(cx);
+                assert!(matches!(
+                    displayed_script_target(shell),
+                    Some(ExecutionCleanTarget::ScriptNode { .. })
+                ));
+                assert_eq!(
+                    shell
+                        .path_resolution_refresh_state
+                        .dump_target_tasks_started,
+                    0
+                );
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn dump_target_refuses_changed_scene_once(cx: &mut TestAppContext) {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("Example.mb");
+        write_example_script_mb(&path, "Example");
+        let (shell, visual_cx) = open_test_shell(cx);
+        let release = hold_path_task(PathTaskKind::SceneDumpTargets);
+        shell.update_in(visual_cx, |shell, _, cx| {
+            install_dump_only_row(shell, &path);
+            shell.refresh_audit_table(cx);
+            assert_eq!(displayed_script_target(shell), None);
+            write_example_script_mb(&path, "Example changed");
+        });
+        release();
+        visual_cx.run_until_parked();
+        shell.update_in(visual_cx, |shell, _, cx| {
+            assert!(matches!(
+                displayed_script_target(shell),
+                Some(ExecutionCleanTarget::ScriptNode { .. })
+            ));
+            shell.refresh_audit_table(cx);
+            assert_eq!(
+                shell
+                    .path_resolution_refresh_state
+                    .dump_target_tasks_started,
+                1
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn replacing_dump_report_drops_old_answer(cx: &mut TestAppContext) {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("Example.mb");
+        write_example_script_mb(&path, "Example");
+        let (shell, visual_cx) = open_test_shell(cx);
+        let release = hold_path_task(PathTaskKind::SceneDumpTargets);
+        shell.update_in(visual_cx, |shell, _, cx| {
+            install_dump_only_row(shell, &path);
+            shell.refresh_audit_table(cx);
+            let request = (1, shell.rows[0].dump_generation);
+            let report = shell.rows[0].dump_report.clone();
+            shell.apply_dump_target_answer(request, Vec::new(), cx);
+            assert!(shell.rows[0].dump_owner_forms.is_some());
+            shell.rows[0].set_dump_report(report.clone());
+            assert!(shell.rows[0].dump_owner_forms.is_none());
+            shell.refresh_audit_table(cx);
+            let stale = (1, shell.rows[0].dump_generation);
+            shell.rows[0].set_dump_report(report);
+            shell.refresh_audit_table(cx);
+            shell.apply_dump_target_answer(stale, Vec::new(), cx);
+            assert!(shell.rows[0].dump_owner_forms.is_none());
+            assert_eq!(
+                shell.path_resolution_refresh_state.dump_target_requests,
+                BTreeSet::from([(1, shell.rows[0].dump_generation)])
+            );
+        });
+        release();
+        visual_cx.run_until_parked();
+    }
+
     fn install_saved_line_row(shell: &mut GuiShell, path: &Path, selected: bool) {
         fs::write(path, "//Maya ASCII 2026 scene\nrequires maya \"2026\";\npython(\"import subprocess\\nsubprocess.call(['echo', 'Example'])\");\n").unwrap();
         let mut row = current_row(1, path, &shell.audit_plan);
