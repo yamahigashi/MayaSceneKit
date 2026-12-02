@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use maya_scene_kit_observe::scene::path_relative_to_root;
 
@@ -44,12 +44,25 @@ pub(in crate::gui) fn parse_path_collect_folder_input(
     if trimmed.is_empty() {
         return None;
     }
-    let path = PathBuf::from(trimmed);
-    if path.is_absolute() {
-        Some(path)
-    } else {
-        Some(workspace_root.join(path))
+    let destination = workspace_root.join(trimmed);
+    let mut normalized = PathBuf::new();
+    for component in destination.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(
+                    normalized.components().next_back(),
+                    Some(Component::Normal(_))
+                ) {
+                    normalized.pop();
+                } else if !normalized.has_root() {
+                    normalized.push(component);
+                }
+            }
+            _ => normalized.push(component),
+        }
     }
+    Some(normalized)
 }
 
 pub(in crate::gui) fn collected_path_rewrite_value(
@@ -102,4 +115,76 @@ pub(in crate::gui) struct PathCollectPlan {
 pub(in crate::gui) struct PathCollectResult {
     pub copied: usize,
     pub reused: usize,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        Path, PathCollectRewriteMode, parse_path_collect_folder_input,
+        path_collect_destination_supports_rewrite_mode,
+    };
+
+    fn check_destination(root: &Path, input: &str, expected: &Path, inside: bool) {
+        let destination = parse_path_collect_folder_input(input, root).unwrap();
+        for mode in [
+            PathCollectRewriteMode::WorkspaceDoubleSlashRelative,
+            PathCollectRewriteMode::PlainRelative,
+        ] {
+            assert_eq!(
+                path_collect_destination_supports_rewrite_mode(&destination, root, mode),
+                inside
+            );
+        }
+        for mode in [
+            PathCollectRewriteMode::Absolute,
+            PathCollectRewriteMode::CopyOnly,
+        ] {
+            assert!(path_collect_destination_supports_rewrite_mode(
+                &destination,
+                root,
+                mode
+            ));
+        }
+        assert_eq!(destination.as_os_str(), expected.as_os_str());
+    }
+
+    #[test]
+    fn collect_parent_leaves_workspace() {
+        let root = tempfile::tempdir().unwrap();
+        check_destination(
+            root.path(),
+            "../Outside",
+            &root.path().parent().unwrap().join("Outside"),
+            false,
+        );
+    }
+
+    #[test]
+    fn collect_parent_within_workspace() {
+        let root = tempfile::tempdir().unwrap();
+        check_destination(
+            root.path(),
+            "sourceimages/../textures",
+            &root.path().join("textures"),
+            true,
+        );
+    }
+
+    #[test]
+    fn collect_current_directory_is_workspace() {
+        let root = tempfile::tempdir().unwrap();
+        check_destination(root.path(), ".", root.path(), true);
+    }
+
+    #[test]
+    fn collect_absolute_parent_leaves_workspace() {
+        let root = tempfile::tempdir().unwrap();
+        let input = root.path().join("../Outside");
+        check_destination(
+            root.path(),
+            input.to_str().unwrap(),
+            &root.path().parent().unwrap().join("Outside"),
+            false,
+        );
+    }
 }
