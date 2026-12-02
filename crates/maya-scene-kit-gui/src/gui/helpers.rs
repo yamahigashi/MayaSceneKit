@@ -2038,7 +2038,7 @@ fn discover_workspace_scene_files_recursively(
                 .to_string(),
             size: metadata.len(),
             modified: metadata.modified().ok(),
-            scene_workspace_root: find_scene_workspace_root(&path),
+            scene_workspace_root: find_scene_workspace_root(&path), // path-io: scene-location
             path,
         });
     }

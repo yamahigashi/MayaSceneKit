@@ -45,14 +45,21 @@ use maya_scene_kit_edit::scene::{
     stage_maya_ascii_with_options, stage_replace_scene_paths_with_overrides_in_report_with_options,
     stage_scene_edit_plan_with_options,
 };
+#[cfg(test)]
+use maya_scene_kit_observe::scene::SceneResourceResolver;
 use maya_scene_kit_observe::scene::{
-    LoadOptions, Loader, ObserveCacheAccess, ObserveCacheStore, ObservedSceneSnapshot,
-    ScenePathResolutionContext, SceneResourceResolver, SceneToolError,
+    LoadOptions,
+    Loader,
+    ObserveCacheAccess,
+    ObserveCacheStore,
+    ObservedSceneSnapshot,
+    ScenePathResolutionContext,
+    SceneToolError,
     collect_scene_paths_with_options,
     core::{SceneFormat, ValidationState},
     dump::{SceneDumpReport, SceneDumpRequireEntry, SceneDumpRequireKind},
     evidence::{ExecutionOrigin, ExecutionSurfaceKind},
-    find_scene_workspace_root,
+    find_scene_workspace_root, // path-io: scene-location
     paths::{
         PathKind, ScenePathResolution, ScenePathResolutionStatus, ScenePathValueStyle,
         ScenePathsReport,
@@ -1380,7 +1387,7 @@ impl SceneRow {
             return None;
         }
         detect_format(&path)?;
-        let scene_workspace_root = find_scene_workspace_root(&path);
+        let scene_workspace_root = find_scene_workspace_root(&path); // path-io: scene-location
         Some(Self {
             id,
             name: path

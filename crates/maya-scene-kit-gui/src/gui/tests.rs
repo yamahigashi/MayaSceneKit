@@ -142,15 +142,19 @@ use super::{
     default_path_form_filter, default_path_resolution_filter, default_path_sort,
     default_path_type_filter, detect_format, exit_warning_required_for_rows,
     file_context_menu_state, filter_audit_result_rows, merge_column_widths,
-    missing_path_count_for_row, next_backup_path, path_context_menu_state,
+    missing_path_count_for_row, next_backup_path,
+    path::background::{
+        collected_path_rewrite_value, path_collect_destination_supports_rewrite_mode,
+        write_back_selected_scene_path,
+    },
+    path_context_menu_state,
     path_edit::{
         PathCollectPlan, absolute_override_value_for_entry, collect_target_files,
-        collected_path_rewrite_value, find_missing_path_file_hits, missing_path_entry_file_name,
-        parse_path_collect_folder_input, path_collect_default_folder,
-        path_collect_destination_supports_rewrite_mode, path_search_hit_key,
+        find_missing_path_file_hits, missing_path_entry_file_name, parse_path_collect_folder_input,
+        path_collect_default_folder, path_search_hit_key,
         path_value_edit_supported_for_edit_targets, path_value_edit_supported_for_entry,
         resolved_target_file_paths_for_edit_targets, shared_workspace_root_for_targets,
-        workspace_relative_override_value_for_entry, write_back_selected_scene_path,
+        workspace_relative_override_value_for_entry,
     },
     path_edit_keyboard_outcome, path_overrides_from_replace_preview, path_table_columns,
     path_text_highlights, persisted_column_widths, reconcile_workspace_rows, render_banner_message,
@@ -16148,6 +16152,9 @@ fn context_replace_composition_case(
         assert_eq!(shell.undo_stack.len(), depth + 1);
     });
 }
+
+#[path = "path_io_boundary_tests.rs"]
+mod path_io_boundary_tests;
 
 #[path = "staged_tests.rs"]
 mod staged_tests;

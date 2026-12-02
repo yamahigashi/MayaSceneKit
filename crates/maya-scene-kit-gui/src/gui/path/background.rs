@@ -4,9 +4,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use maya_scene_kit_observe::scene::{SceneResourceResolver, path_relative_to_root};
+
 use super::{
     super::*,
     collect::{PathCollectPlan, PathCollectResult},
+    helpers::scene_path_string,
     search::path_search_hit_key,
 };
 
@@ -98,6 +101,12 @@ pub(in crate::gui) struct PathResolutionRefreshOutput {
     pub(in crate::gui) path_resolution_cache: BTreeMap<usize, PathResolutionCacheEntry>,
 }
 
+pub(in crate::gui) fn resolve_path_portion(
+    input: PathResolutionRefreshInput,
+) -> PathResolutionRefreshOutput {
+    resolve_path_resolution_refresh_input(input, &mut SceneResourceResolver::new())
+}
+
 pub(in crate::gui) fn resolve_path_resolution_refresh_input(
     input: PathResolutionRefreshInput,
     resolver: &mut SceneResourceResolver,
@@ -138,9 +147,7 @@ pub(in crate::gui) fn resolve_path_cache_entries(
                 .resolved_path
                 .as_deref()
                 .zip(scene_workspace_root)
-                .and_then(|(candidate, root)| {
-                    maya_scene_kit_observe::scene::path_relative_to_root(candidate, root)
-                });
+                .and_then(|(candidate, root)| path_relative_to_root(candidate, root));
             (
                 index,
                 PathResolutionCacheEntry {
@@ -199,7 +206,7 @@ pub(super) fn pick_file_value(
     style: ScenePathValueStyle,
 ) -> gpui::Task<String> {
     spawn_path_background(executor, PathTaskKind::PickFile, move || {
-        super::write_back_selected_scene_path(&selected, root.as_deref(), style)
+        write_back_selected_scene_path(&selected, root.as_deref(), style)
     })
 }
 
@@ -213,7 +220,7 @@ pub(super) fn prepare_search_values(
             let value = hits
                 .get(&path_search_hit_key(&target.file_name))
                 .map(|hit| {
-                    super::write_back_selected_scene_path(
+                    write_back_selected_scene_path(
                         hit,
                         target.workspace_root.as_deref(),
                         target.style,
@@ -313,7 +320,7 @@ pub(super) fn collect_files(
     mode: PathCollectRewriteMode,
     invalid_folder: String,
 ) -> Result<CollectedFiles, String> {
-    if !super::path_collect_destination_supports_rewrite_mode(&destination, &root, mode) {
+    if !path_collect_destination_supports_rewrite_mode(&destination, &root, mode) {
         return Err(invalid_folder);
     }
     let mut plans = Vec::with_capacity(sources.len());
@@ -327,7 +334,7 @@ pub(super) fn collect_files(
         plans.push(PathCollectPlan {
             row_id: source.row_id,
             entry_index: source.entry_index,
-            next_value: super::collected_path_rewrite_value(&path, &root, mode),
+            next_value: collected_path_rewrite_value(&path, &root, mode),
             source_path: source.path,
             destination_path: path,
         });
@@ -418,4 +425,73 @@ pub(in crate::gui) fn collect_target_files(
     }
 
     Ok(PathCollectResult { copied, reused })
+}
+
+pub(in crate::gui) fn write_back_selected_scene_path(
+    selected_path: &Path,
+    workspace_root: Option<&Path>,
+    value_style: ScenePathValueStyle,
+) -> String {
+    if let Some(root) = workspace_root
+        && let Some(relative) = path_relative_to_root(selected_path, root)
+    {
+        return workspace_path_value(selected_path, root, &relative, value_style);
+    }
+    scene_path_string(selected_path)
+}
+
+pub(super) fn workspace_path_value(
+    path: &Path,
+    root: &Path,
+    relative: &Path,
+    style: ScenePathValueStyle,
+) -> String {
+    let relative = scene_path_string(relative);
+    if relative.is_empty() {
+        return scene_path_string(path);
+    }
+    match style {
+        ScenePathValueStyle::DoubleSlashWorkspaceRelative => format!(
+            "{}//{}",
+            scene_path_string(root),
+            relative.trim_start_matches('/')
+        ),
+        _ => relative,
+    }
+}
+
+pub(in crate::gui) fn collected_path_rewrite_value(
+    destination_path: &Path,
+    workspace_root: &Path,
+    rewrite_mode: PathCollectRewriteMode,
+) -> String {
+    match rewrite_mode {
+        PathCollectRewriteMode::CopyOnly => scene_path_string(destination_path),
+        PathCollectRewriteMode::Absolute => scene_path_string(destination_path),
+        PathCollectRewriteMode::WorkspaceDoubleSlashRelative => write_back_selected_scene_path(
+            destination_path,
+            Some(workspace_root),
+            ScenePathValueStyle::DoubleSlashWorkspaceRelative,
+        ),
+        PathCollectRewriteMode::PlainRelative => write_back_selected_scene_path(
+            destination_path,
+            Some(workspace_root),
+            ScenePathValueStyle::PlainRelative,
+        ),
+    }
+}
+
+pub(in crate::gui) fn path_collect_destination_supports_rewrite_mode(
+    destination_folder: &Path,
+    workspace_root: &Path,
+    rewrite_mode: PathCollectRewriteMode,
+) -> bool {
+    match rewrite_mode {
+        PathCollectRewriteMode::CopyOnly => true,
+        PathCollectRewriteMode::Absolute => true,
+        PathCollectRewriteMode::WorkspaceDoubleSlashRelative
+        | PathCollectRewriteMode::PlainRelative => {
+            path_relative_to_root(destination_folder, workspace_root).is_some()
+        }
+    }
 }

@@ -2,8 +2,8 @@ use std::ops::Range;
 
 use super::{
     path::background::{
-        PathResolutionRefreshInput, PathTaskKind, resolution_lane,
-        resolve_path_resolution_refresh_input, spawn_path_background,
+        PathResolutionRefreshInput, PathTaskKind, resolution_lane, resolve_path_portion,
+        spawn_path_background,
     },
     *,
 };
@@ -742,10 +742,7 @@ impl GuiShell {
                         .update_window_entity(&view, |shell, _, _| shell.next_path_portion(kind))
                     {
                         let result = spawn_path_background(&executor, kind, move || {
-                            resolve_path_resolution_refresh_input(
-                                input,
-                                &mut SceneResourceResolver::new(),
-                            )
+                            resolve_path_portion(input)
                         })
                         .await;
                         let _ = async_cx.update_window_entity(&view, |shell, window, cx| {

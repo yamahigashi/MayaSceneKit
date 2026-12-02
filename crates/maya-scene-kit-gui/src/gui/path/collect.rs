@@ -1,13 +1,6 @@
 use std::path::{Component, Path, PathBuf};
 
-use maya_scene_kit_observe::scene::path_relative_to_root;
-
-use super::{
-    super::*,
-    helpers::{
-        path_value_edit_supported_for_entry, scene_path_string, write_back_selected_scene_path,
-    },
-};
+use super::{super::*, helpers::path_value_edit_supported_for_entry};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::gui) enum CollectEligibility {
@@ -124,42 +117,6 @@ pub(in crate::gui) fn parse_path_collect_folder_input(
     Some(normalized)
 }
 
-pub(in crate::gui) fn collected_path_rewrite_value(
-    destination_path: &Path,
-    workspace_root: &Path,
-    rewrite_mode: PathCollectRewriteMode,
-) -> String {
-    match rewrite_mode {
-        PathCollectRewriteMode::CopyOnly => scene_path_string(destination_path),
-        PathCollectRewriteMode::Absolute => scene_path_string(destination_path),
-        PathCollectRewriteMode::WorkspaceDoubleSlashRelative => write_back_selected_scene_path(
-            destination_path,
-            Some(workspace_root),
-            ScenePathValueStyle::DoubleSlashWorkspaceRelative,
-        ),
-        PathCollectRewriteMode::PlainRelative => write_back_selected_scene_path(
-            destination_path,
-            Some(workspace_root),
-            ScenePathValueStyle::PlainRelative,
-        ),
-    }
-}
-
-pub(in crate::gui) fn path_collect_destination_supports_rewrite_mode(
-    destination_folder: &Path,
-    workspace_root: &Path,
-    rewrite_mode: PathCollectRewriteMode,
-) -> bool {
-    match rewrite_mode {
-        PathCollectRewriteMode::CopyOnly => true,
-        PathCollectRewriteMode::Absolute => true,
-        PathCollectRewriteMode::WorkspaceDoubleSlashRelative
-        | PathCollectRewriteMode::PlainRelative => {
-            path_relative_to_root(destination_folder, workspace_root).is_some()
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::gui) struct PathCollectPlan {
     pub row_id: u64,
@@ -178,8 +135,8 @@ pub(in crate::gui) struct PathCollectResult {
 #[cfg(test)]
 mod tests {
     use super::{
-        Path, PathCollectRewriteMode, parse_path_collect_folder_input,
-        path_collect_destination_supports_rewrite_mode,
+        super::background::path_collect_destination_supports_rewrite_mode, Path,
+        PathCollectRewriteMode, parse_path_collect_folder_input,
     };
 
     fn check_destination(root: &Path, input: &str, expected: &Path, inside: bool) {

@@ -3,9 +3,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use maya_scene_kit_observe::scene::{path_relative_to_root, scene_path_value_style};
+use maya_scene_kit_observe::scene::scene_path_value_style;
 
-use super::super::*;
+use super::{super::*, background::workspace_path_value};
 
 pub(in crate::gui) fn replace_overrides_for_row_from_map(
     report: &ScenePathsReport,
@@ -47,39 +47,6 @@ pub(in crate::gui) fn path_edit_targets_id(targets: &PathEditTargets) -> String 
 
 pub(in crate::gui) fn scene_path_string(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
-}
-
-pub(in crate::gui) fn write_back_selected_scene_path(
-    selected_path: &Path,
-    workspace_root: Option<&Path>,
-    value_style: ScenePathValueStyle,
-) -> String {
-    if let Some(root) = workspace_root
-        && let Some(relative) = path_relative_to_root(selected_path, root)
-    {
-        return workspace_path_value(selected_path, root, &relative, value_style);
-    }
-    scene_path_string(selected_path)
-}
-
-fn workspace_path_value(
-    path: &Path,
-    root: &Path,
-    relative: &Path,
-    style: ScenePathValueStyle,
-) -> String {
-    let relative = scene_path_string(relative);
-    if relative.is_empty() {
-        return scene_path_string(path);
-    }
-    match style {
-        ScenePathValueStyle::DoubleSlashWorkspaceRelative => format!(
-            "{}//{}",
-            scene_path_string(root),
-            relative.trim_start_matches('/')
-        ),
-        _ => relative,
-    }
 }
 
 pub(in crate::gui) fn shared_workspace_root_for_targets(

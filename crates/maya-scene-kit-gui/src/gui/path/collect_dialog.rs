@@ -1,7 +1,7 @@
 use super::{
-    super::*, normalize_path_edit_targets, parse_path_collect_folder_input,
-    path_collect_default_folder, path_collect_destination_supports_rewrite_mode, scene_path_string,
-    shared_workspace_root_for_targets,
+    super::*, background::path_collect_destination_supports_rewrite_mode,
+    normalize_path_edit_targets, parse_path_collect_folder_input, path_collect_default_folder,
+    scene_path_string, shared_workspace_root_for_targets,
 };
 
 impl GuiShell {
