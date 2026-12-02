@@ -465,15 +465,6 @@ impl TableDelegate for PathTableDelegate {
         }
 
         let copy_label = I18n::new(self.locale).text("action.copy_path_name");
-        let copy_file_label = I18n::new(self.locale).text("action.copy_file");
-        let search_missing_files_label = I18n::new(self.locale).text("action.search_missing_files");
-        let collect_absolute_label =
-            I18n::new(self.locale).text("action.collect_files_to_absolute");
-        let collect_to_folder_label = I18n::new(self.locale).text("action.collect_files_to_folder");
-        let collect_workspace_double_slash_relative_label =
-            I18n::new(self.locale).text("action.collect_files_to_workspace_double_slash_relative");
-        let collect_plain_relative_label =
-            I18n::new(self.locale).text("action.collect_files_to_plain_relative");
         let replace_label = I18n::new(self.locale).text("action.replace_path");
         let undo_label = I18n::new(self.locale).text("action.discard_changes");
         let delete_owner_label = I18n::new(self.locale).text("action.delete_owner_nodes");
@@ -490,13 +481,10 @@ impl TableDelegate for PathTableDelegate {
 
         let selected_targets =
             view.update(cx, |shell, _| shell.context_path_targets(&edit_targets));
-        let has_copyable_file = view.update(cx, |shell, _| {
-            !resolved_target_file_paths_for_edit_targets(&shell.rows, &selected_targets).is_empty()
-        });
         let path_menu_state = view.update(cx, |shell, _| {
             path_context_menu_state(&shell.rows, &selected_targets)
         });
-        let conversion_label = |key, checking| {
+        let action_label = |key, checking| {
             let i18n = I18n::new(self.locale);
             let label = i18n.text(key);
             if checking {
@@ -505,15 +493,36 @@ impl TableDelegate for PathTableDelegate {
                 label
             }
         };
-        let convert_absolute_label = conversion_label(
+        let copy_file_label = action_label("action.copy_file", path_menu_state.copy_checking);
+        let search_missing_files_label = action_label(
+            "action.search_missing_files",
+            path_menu_state.search_checking,
+        );
+        let collect_absolute_label = action_label(
+            "action.collect_files_to_absolute",
+            path_menu_state.collect_checking,
+        );
+        let collect_to_folder_label = action_label(
+            "action.collect_files_to_folder",
+            path_menu_state.collect_folder_checking,
+        );
+        let collect_workspace_double_slash_relative_label = action_label(
+            "action.collect_files_to_workspace_double_slash_relative",
+            path_menu_state.collect_checking,
+        );
+        let collect_plain_relative_label = action_label(
+            "action.collect_files_to_plain_relative",
+            path_menu_state.collect_checking,
+        );
+        let convert_absolute_label = action_label(
             "action.convert_to_absolute",
             path_menu_state.absolute_checking,
         );
-        let convert_workspace_double_slash_relative_label = conversion_label(
+        let convert_workspace_double_slash_relative_label = action_label(
             "action.convert_to_workspace_double_slash_relative",
             path_menu_state.workspace_double_slash_relative_checking,
         );
-        let convert_plain_relative_label = conversion_label(
+        let convert_plain_relative_label = action_label(
             "action.convert_to_plain_relative",
             path_menu_state.plain_relative_checking,
         );
@@ -617,7 +626,7 @@ impl TableDelegate for PathTableDelegate {
             menu
         };
         let menu = menu.separator();
-        let menu = if has_copyable_file {
+        let menu = if path_menu_state.can_copy_file {
             menu.item(PopupMenuItem::new(copy_file_label).on_click({
                 let view = view.clone();
                 let edit_targets = edit_targets.clone();
@@ -628,6 +637,8 @@ impl TableDelegate for PathTableDelegate {
                     });
                 }
             }))
+        } else if path_menu_state.copy_checking {
+            menu.item(PopupMenuItem::new(copy_file_label).disabled(true))
         } else {
             menu
         };

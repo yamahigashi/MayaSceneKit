@@ -1,8 +1,7 @@
 use super::{
     super::*, normalize_path_edit_targets, parse_path_collect_folder_input,
-    path_collect_default_folder, path_collect_destination_supports_rewrite_mode,
-    path_collect_supported_for_edit_targets, path_file_collect_supported_for_edit_targets,
-    scene_path_string, shared_workspace_root_for_targets,
+    path_collect_default_folder, path_collect_destination_supports_rewrite_mode, scene_path_string,
+    shared_workspace_root_for_targets,
 };
 
 impl GuiShell {
@@ -17,13 +16,7 @@ impl GuiShell {
         if edit_targets.is_empty() {
             return;
         }
-        let can_collect = match rewrite_mode {
-            PathCollectRewriteMode::CopyOnly => {
-                path_file_collect_supported_for_edit_targets(&self.rows, &edit_targets)
-            }
-            _ => path_collect_supported_for_edit_targets(&self.rows, &edit_targets),
-        };
-        if !can_collect {
+        if !rewrite_mode.can_collect(&self.rows, &edit_targets) {
             return;
         }
         let Some(workspace_root) = shared_workspace_root_for_targets(&self.rows, &edit_targets)

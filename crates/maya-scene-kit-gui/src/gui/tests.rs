@@ -16969,3 +16969,98 @@ fn conversion_stages_known_targets_while_unc_resolution_is_pending(cx: &mut Test
         assert_eq!(shell.rows[0].staged.overrides()[&1], "//");
     });
 }
+
+#[gpui::test]
+fn path_file_actions_follow_cached_answers(cx: &mut TestAppContext) {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("workspace.mel"), "").unwrap();
+    let existing = dir.path().join("Example.tx");
+    fs::write(&existing, "").unwrap();
+    let missing = dir.path().join("Sample.tx");
+    let row = example_path_row(&dir.path().join("Example.ma"), &[&existing, &missing]);
+    let targets = vec![(1, 0), (1, 1)];
+    let (shell, visual_cx) = open_test_shell(cx);
+    shell.update_in(visual_cx, |shell, window, cx| {
+        shell.rows = vec![row];
+        shell.state.active_tab = ResultTab::Paths;
+        shell.schedule_selected_path_resolution_refresh(window, cx);
+        let state = path_context_menu_state(&shell.rows, &targets);
+        assert!(!state.can_search_missing_files);
+        assert!(!state.can_copy_file && state.copy_checking);
+        assert!(state.search_checking && state.show_disabled_search_missing_files);
+        assert!(state.collect_checking && state.collect_folder_checking);
+        assert!(state.show_disabled_collect_files_to_folder);
+        assert!(shell.missing_path_search_targets(&targets).is_empty());
+        assert!(resolved_target_file_paths_for_edit_targets(&shell.rows, &targets).is_empty());
+    });
+    visual_cx.run_until_parked();
+    visual_cx
+        .executor()
+        .advance_clock(Duration::from_millis(50));
+    visual_cx.run_until_parked();
+    shell.update_in(visual_cx, |shell, _, _| {
+        let state = path_context_menu_state(&shell.rows, &targets);
+        assert!(state.can_search_missing_files && !state.search_checking);
+        assert!(state.can_copy_file && !state.copy_checking);
+        assert_eq!(shell.missing_path_search_targets(&targets).len(), 1);
+        assert_eq!(
+            resolved_target_file_paths_for_edit_targets(&shell.rows, &targets),
+            vec![existing]
+        );
+    });
+}
+
+#[gpui::test]
+fn collect_dialog_matches_cached_menu_eligibility(cx: &mut TestAppContext) {
+    use gpui_component::WindowExt;
+    let dir = tempdir().unwrap();
+    let second = tempdir().unwrap();
+    let mut rows = Vec::new();
+    for root in [dir.path(), second.path()] {
+        fs::write(root.join("workspace.mel"), "").unwrap();
+        fs::write(root.join("Example.tx"), "").unwrap();
+        fs::write(root.join("TestAsset.tx"), "").unwrap();
+        let mut row = example_path_row(
+            &root.join("Example.ma"),
+            &[
+                &root.join("Example.tx"),
+                &root.join("Sample.tx"),
+                &root.join("TestAsset.tx"),
+            ],
+        );
+        row.id = rows.len() as u64 + 1;
+        row.refresh_path_resolution_cache();
+        rows.push(row);
+    }
+    let (shell, visual_cx) = open_test_shell(cx);
+    shell.update_in(visual_cx, |shell, window, cx| {
+        shell.rows = rows;
+        for (targets, enabled, checking) in [
+            (vec![(1, 0), (1, 1)], false, false),
+            (vec![(1, 0), (2, 0)], false, false),
+            (vec![(1, 0), (1, 2)], true, false),
+            (vec![(1, 0), (1, 2)], false, true),
+        ] {
+            if checking {
+                shell.rows[0].path_resolution_cache.remove(&0);
+            }
+            let state = path_context_menu_state(&shell.rows, &targets);
+            assert_eq!(state.can_collect_files_to_folder, enabled);
+            assert_eq!(state.can_collect_files, enabled);
+            assert_eq!(state.show_disabled_collect_files, !enabled);
+            assert_eq!(state.show_disabled_collect_files_to_folder, !enabled);
+            assert_eq!(state.collect_checking, checking);
+            assert_eq!(state.collect_folder_checking, checking);
+            for mode in [
+                PathCollectRewriteMode::CopyOnly,
+                PathCollectRewriteMode::PlainRelative,
+            ] {
+                shell.open_path_collect_dialog(targets.clone(), mode, window, cx);
+                assert_eq!(shell.path_collect_dialog.take().is_some(), enabled);
+                if enabled {
+                    window.close_dialog(cx);
+                }
+            }
+        }
+    });
+}

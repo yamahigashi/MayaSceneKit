@@ -687,13 +687,7 @@ impl GuiShell {
             cx.notify();
             return;
         }
-        let can_collect = match rewrite_mode {
-            PathCollectRewriteMode::CopyOnly => {
-                path_file_collect_supported_for_edit_targets(&self.rows, &edit_targets)
-            }
-            _ => path_collect_supported_for_edit_targets(&self.rows, &edit_targets),
-        };
-        if !can_collect {
+        if !rewrite_mode.can_collect(&self.rows, &edit_targets) {
             return;
         }
 

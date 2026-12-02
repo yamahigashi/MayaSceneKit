@@ -4,8 +4,9 @@ use super::super::{
     AuditModePreference, AuditRowCleanState, AuditTableRow, ExecutionCleanTarget,
     PathCollectRewriteMode, PathEditTargets, SceneRow, clean_targets_for_threat_findings,
     path_edit::{
-        ConversionOutcome, conversion_outcome, missing_path_entry_file_name,
-        path_value_edit_supported_for_entry, resolved_target_file_path_for_entry,
+        CollectEligibility, ConversionOutcome, collect_eligibility, conversion_outcome,
+        missing_path_entry_file_name, path_value_edit_supported_for_entry,
+        resolved_target_file_path_for_entry,
     },
 };
 
@@ -133,6 +134,11 @@ fn file_context_can_stage_ui_configuration_script_node(row: &SceneRow) -> bool {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::gui) struct PathContextMenuState {
+    pub can_copy_file: bool,
+    pub copy_checking: bool,
+    pub search_checking: bool,
+    pub collect_folder_checking: bool,
+    pub collect_checking: bool,
     pub absolute_checking: bool,
     pub can_convert_to_absolute: bool,
     pub show_disabled_convert_to_absolute: bool,
@@ -180,25 +186,18 @@ pub(in crate::gui) fn path_context_menu_state(
         .map(|row| (row.id, row))
         .collect::<BTreeMap<_, _>>();
     let has_targets = !edit_targets.is_empty();
-    let first_workspace_root = edit_targets
-        .first()
-        .and_then(|(row_id, _)| row_by_id.get(row_id))
-        .and_then(|row| row.scene_workspace_root.as_ref());
     let mut all_targets_editable = has_targets;
     let mut has_ready_target = false;
-    let mut all_targets_collectable_files = has_targets;
-    let mut shared_workspace_root = has_targets && first_workspace_root.is_some();
+    let mut pending = false;
     let mut absolute = ConversionAvailability::default();
     let mut double_slash = ConversionAvailability::default();
     let mut plain = ConversionAvailability::default();
-    let mut has_collectable_file_target = false;
+    let mut has_copyable_file = false;
     let mut has_missing_search_target = false;
     let mut has_editable_missing_search_target = false;
     for (row_id, entry_index) in edit_targets {
         let Some(row) = row_by_id.get(row_id).copied() else {
             all_targets_editable = false;
-            all_targets_collectable_files = false;
-            shared_workspace_root = false;
             continue;
         };
         let target_editable = path_value_edit_supported_for_entry(row, *entry_index);
@@ -218,8 +217,17 @@ pub(in crate::gui) fn path_context_menu_state(
             PathCollectRewriteMode::PlainRelative,
         ));
         let has_resolved_file = resolved_target_file_path_for_entry(row, *entry_index).is_some();
-        has_collectable_file_target |= has_resolved_file;
-        all_targets_collectable_files &= has_resolved_file;
+        has_copyable_file |= has_resolved_file;
+        if row
+            .display_paths_report()
+            .is_some_and(|report| *entry_index < report.entries.len())
+            && matches!(
+                row.path_entry_state(*entry_index),
+                super::super::PathEntryState::Pending
+            )
+        {
+            pending = true;
+        }
         if super::super::check_row_mutation(Some(row), super::super::RowMutation::PathEdit).is_ok()
         {
             has_ready_target = true;
@@ -229,11 +237,11 @@ pub(in crate::gui) fn path_context_menu_state(
             has_missing_search_target = true;
             has_editable_missing_search_target |= target_editable;
         }
-        shared_workspace_root &= row.scene_workspace_root.as_ref() == first_workspace_root;
     }
     let can_edit_path_values = all_targets_editable && has_ready_target;
-    let can_collect_files_to_folder = shared_workspace_root && all_targets_collectable_files;
-    let can_collect_files = can_collect_files_to_folder && can_edit_path_values;
+    let collect = collect_eligibility(rows, edit_targets);
+    let can_collect_files_to_folder = collect.files == CollectEligibility::Eligible;
+    let can_collect_files = collect.rewrite == CollectEligibility::Eligible;
     let can_search_missing_files = has_editable_missing_search_target;
 
     PathContextMenuState {
@@ -248,12 +256,17 @@ pub(in crate::gui) fn path_context_menu_state(
         show_disabled_convert_to_workspace_double_slash_relative: double_slash
             .disabled(can_edit_path_values),
         workspace_double_slash_relative_checking: double_slash.checking(),
+        can_copy_file: has_copyable_file,
+        copy_checking: pending && !has_copyable_file,
+        search_checking: pending && !can_search_missing_files,
+        collect_folder_checking: collect.files == CollectEligibility::Checking,
+        collect_checking: collect.rewrite == CollectEligibility::Checking,
         can_collect_files_to_folder,
-        show_disabled_collect_files_to_folder: has_collectable_file_target
-            && !can_collect_files_to_folder,
+        show_disabled_collect_files_to_folder: has_targets && !can_collect_files_to_folder,
         can_collect_files,
-        show_disabled_collect_files: has_collectable_file_target && !can_collect_files,
+        show_disabled_collect_files: has_targets && !can_collect_files,
         can_search_missing_files,
-        show_disabled_search_missing_files: has_missing_search_target && !can_search_missing_files,
+        show_disabled_search_missing_files: (has_missing_search_target || pending)
+            && !can_search_missing_files,
     }
 }

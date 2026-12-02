@@ -5,31 +5,90 @@ use maya_scene_kit_observe::scene::path_relative_to_root;
 use super::{
     super::*,
     helpers::{
-        path_value_edit_supported_for_edit_targets, resolved_target_file_path_for_entry,
-        scene_path_string, shared_workspace_root_for_targets, write_back_selected_scene_path,
+        path_value_edit_supported_for_entry, scene_path_string, write_back_selected_scene_path,
     },
 };
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::gui) enum CollectEligibility {
+    Eligible,
+    Checking,
+    NotEligible,
+}
+
+pub(in crate::gui) struct CollectAvailability {
+    pub files: CollectEligibility,
+    pub rewrite: CollectEligibility,
+}
+
+pub(in crate::gui) fn collect_eligibility(
+    rows: &[SceneRow],
+    edit_targets: &PathEditTargets,
+) -> CollectAvailability {
+    let by_id: BTreeMap<_, _> = rows.iter().map(|row| (row.id, row)).collect();
+    let unavailable = CollectAvailability {
+        files: CollectEligibility::NotEligible,
+        rewrite: CollectEligibility::NotEligible,
+    };
+    let Some(root) = edit_targets
+        .first()
+        .and_then(|(id, _)| by_id.get(id))
+        .and_then(|row| row.scene_workspace_root.as_ref())
+    else {
+        return unavailable;
+    };
+    let mut editable = true;
+    let mut files = CollectEligibility::Eligible;
+    for (row_id, index) in edit_targets {
+        let Some(row) = by_id.get(row_id) else {
+            return unavailable;
+        };
+        if row.scene_workspace_root.as_ref() != Some(root)
+            || row
+                .display_paths_report()
+                .is_none_or(|report| *index >= report.entries.len())
+        {
+            return unavailable;
+        }
+        editable &= path_value_edit_supported_for_entry(row, *index);
+        match row.path_entry_state(*index) {
+            PathEntryState::Pending => files = CollectEligibility::Checking,
+            PathEntryState::Known(entry)
+                if entry.resolution.status == ScenePathResolutionStatus::Exists => {}
+            PathEntryState::Known(_) => return unavailable,
+        }
+    }
+    CollectAvailability {
+        files,
+        rewrite: if files == CollectEligibility::Eligible && !editable {
+            CollectEligibility::NotEligible
+        } else {
+            files
+        },
+    }
+}
 
 pub(in crate::gui) fn path_collect_supported_for_edit_targets(
     rows: &[SceneRow],
     edit_targets: &PathEditTargets,
 ) -> bool {
-    path_file_collect_supported_for_edit_targets(rows, edit_targets)
-        && path_value_edit_supported_for_edit_targets(rows, edit_targets)
+    collect_eligibility(rows, edit_targets).rewrite == CollectEligibility::Eligible
 }
 
 pub(in crate::gui) fn path_file_collect_supported_for_edit_targets(
     rows: &[SceneRow],
     edit_targets: &PathEditTargets,
 ) -> bool {
-    shared_workspace_root_for_targets(rows, edit_targets).is_some()
-        && !edit_targets.is_empty()
-        && edit_targets.iter().all(|(row_id, entry_index)| {
-            rows.iter()
-                .find(|row| row.id == *row_id)
-                .and_then(|row| resolved_target_file_path_for_entry(row, *entry_index))
-                .is_some()
-        })
+    collect_eligibility(rows, edit_targets).files == CollectEligibility::Eligible
+}
+
+impl PathCollectRewriteMode {
+    pub(in crate::gui) fn can_collect(self, rows: &[SceneRow], targets: &PathEditTargets) -> bool {
+        match self {
+            Self::CopyOnly => path_file_collect_supported_for_edit_targets(rows, targets),
+            _ => path_collect_supported_for_edit_targets(rows, targets),
+        }
+    }
 }
 
 pub(in crate::gui) fn path_collect_default_folder(workspace_root: &Path) -> PathBuf {
