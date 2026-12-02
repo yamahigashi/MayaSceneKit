@@ -18913,3 +18913,26 @@ fn variable_row_prefill_and_current_folder_save(cx: &mut TestAppContext) {
         assert_eq!(shell.path_variables, super::ScenePathVariables::default());
     });
 }
+
+#[test]
+fn save_confirmation_checks_the_second_reading() {
+    let path = Path::new("Example.ma");
+    let first = GuiFileState {
+        size: 1,
+        modified_unix_nanos: None,
+    };
+    let different = GuiFileState { size: 2, ..first };
+    for (reading, expected) in [
+        (Ok(first), Some(first)),
+        (Ok(different), None),
+        (Err(std::io::Error::other("Example")), None),
+    ] {
+        assert_eq!(
+            super::file_state_if_unchanged(path, Some(first), |actual| {
+                assert_eq!(actual, path);
+                reading
+            }),
+            expected
+        );
+    }
+}

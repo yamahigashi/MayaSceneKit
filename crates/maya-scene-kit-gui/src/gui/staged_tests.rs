@@ -1760,6 +1760,51 @@ fn save_conversion_preserves_source_reports(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn save_confirmation_promotes_reports_after_deletion(cx: &mut TestAppContext) {
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("Example.ma");
+    write_mutation_scene(&path);
+    let written_state = GuiFileState::read(&path).unwrap();
+    let (shell, visual_cx) = open_test_shell(cx);
+    shell.update_in(visual_cx, |shell, window, cx| {
+        shell.state = test_state(directory.path(), "");
+        let mut row = mutation_row(1, &path);
+        row.selected = false;
+        let reports = StagedReports {
+            audit_report: row.audit_report.clone(),
+            dump_report: row.dump_report.clone(),
+            audit_mode: Some(AuditModePreference::StrictDefault),
+            audit_plan_fingerprint: Some(shell.audit_plan_fingerprint.clone()),
+            ..Default::default()
+        };
+        let paths = row.paths_report.clone();
+        shell.replace_rows(vec![row]);
+        fs::remove_file(&path).unwrap();
+        shell.rows[0].busy = Some((RowOperation::Save, 99));
+        shell.apply_job_result(
+            (1, 99),
+            RowOperation::Save,
+            RowJobResult::Save {
+                promotion: SavePromotion::Reports(reports),
+                observation_error: None,
+                saved_paths_report: paths,
+                replace_changes: None,
+                replace_preview: None,
+                output_path: path.clone(),
+                audit_file_state: Some(written_state),
+            },
+            None,
+            window,
+            cx,
+        );
+        assert!(shell.rows[0].paths_report.is_some());
+        assert!(shell.rows[0].dump_report.is_some());
+        assert!(shell.rows[0].audit_report.is_some());
+        assert!(shell.rows[0].analyzed_audit_mode.is_some());
+    });
+}
+
+#[gpui::test]
 fn save_changed_file_does_not_promote_reports(cx: &mut TestAppContext) {
     let directory = tempdir().unwrap();
     let path = directory.path().join("Example.ma");
@@ -1792,7 +1837,7 @@ fn save_changed_file_does_not_promote_reports(cx: &mut TestAppContext) {
                 replace_changes: None,
                 replace_preview: None,
                 output_path: path.clone(),
-                audit_file_state: Some(written_state),
+                audit_file_state: None,
             },
             None,
             window,
@@ -2847,4 +2892,49 @@ fn edit_check_defers_save_only_for_the_unchecked_row(cx: &mut TestAppContext) {
     });
     visual_cx.run_until_parked();
     assert_eq!(fs::read(first).unwrap(), fs::read(second).unwrap());
+}
+
+#[gpui::test]
+fn save_confirmation_preserves_state_when_reusing_staged_paths(cx: &mut TestAppContext) {
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("Example.ma");
+    write_mutation_scene(&path);
+    let (shell, visual_cx) = open_test_shell(cx);
+    shell.update_in(visual_cx, |shell, window, cx| {
+        shell.state = test_state(directory.path(), "");
+        shell.state.workspace_auto_analyze = false;
+        shell.state.backup_location = BackupLocationPreference::SameDirectory;
+        shell.replace_rows(vec![mutation_row(1, &path)]);
+        shell.stage_scene_edits_for_row(
+            0,
+            BTreeSet::from([ExecutionCleanTarget::ScriptNode {
+                node_name: "ExampleScript".into(),
+            }]),
+            BTreeSet::new(),
+            ResultTab::Audit,
+            None,
+            false,
+            window,
+            cx,
+        );
+    });
+    visual_cx.run_until_parked();
+    shell.update_in(visual_cx, |shell, window, cx| {
+        let staged = &shell.rows[0].staged;
+        assert!(matches!(staged, Staged::SceneEdits { .. }));
+        assert!(staged.reports().paths_report.is_some());
+        assert_eq!(
+            staged.reports().source_bytes.as_deref(),
+            Some(staged.artifact().as_ref().unwrap().bytes.as_slice())
+        );
+        shell.run_save_selected(window, cx);
+    });
+    visual_cx.run_until_parked();
+    shell.read_with(visual_cx, |shell, _| {
+        assert!(matches!(shell.rows[0].status, FileStatus::Saved));
+        assert_eq!(
+            shell.rows[0].audit_file_state,
+            Some(GuiFileState::read(&path).unwrap())
+        );
+    });
 }

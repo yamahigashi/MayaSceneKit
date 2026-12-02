@@ -1143,8 +1143,7 @@ impl GuiShell {
                 shell.rows[index].applied_replace_preview = replace_preview;
                 shell.prune_edit_history_for_row_ids(&[row_id]);
                 let is_ascii = matches!(promotion, SavePromotion::ToAscii);
-                let saved_file_is_current = audit_file_state.is_some()
-                    && audit_file_state == GuiFileState::read(&output_path).ok();
+                let saved_file_is_current = audit_file_state.is_some();
                 match promotion {
                     SavePromotion::ToAscii => {}
                     SavePromotion::Unanalyzed => {
@@ -1812,6 +1811,7 @@ impl GuiShell {
                         Ok(report) => (report, None),
                         Err(error) => (None, Some(error)),
                     };
+                    let audit_file_state = file_state_if_unchanged(&path, audit_file_state, GuiFileState::read);
                     Ok(RowJobResult::Save {
                         promotion,
                         observation_error,

@@ -2,6 +2,15 @@ use maya_scene_kit_observe::scene::{scene_path_value_style, scripts::ScriptNodeE
 
 use super::{path_edit::normalize_path_edit_targets, *};
 
+pub(super) fn file_state_if_unchanged(
+    path: &Path,
+    first: Option<GuiFileState>,
+    read: impl FnOnce(&Path) -> io::Result<GuiFileState>,
+) -> Option<GuiFileState> {
+    let second = read(path).ok();
+    first.filter(|state| Some(*state) == second)
+}
+
 pub(super) fn build_audit_result_rows(
     rows: &[SceneRow],
     selected: &[usize],
