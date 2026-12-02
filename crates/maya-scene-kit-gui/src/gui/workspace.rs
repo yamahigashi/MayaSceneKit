@@ -370,6 +370,65 @@ impl GuiShell {
         self.start_workspace_scan(folder, WorkspaceScanKind::ReplaceAll, true, window, cx);
     }
 
+    pub(super) fn start_legacy_rows_load(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.legacy_rows_pending = true;
+        self.legacy_rows_generation = self.legacy_rows_generation.wrapping_add(1);
+        let generation = self.legacy_rows_generation;
+        self.status_message = Some(BannerMessage::WorkspaceFilesLoading);
+        let load = path::background::spawn_path_background(
+            cx.background_executor(),
+            path::background::PathTaskKind::LegacyRows,
+            move || discover_listed_scene_files(paths),
+        );
+        let view = cx.entity();
+        window
+            .spawn(cx, move |cx: &mut AsyncWindowContext| {
+                let mut cx = cx.clone();
+                async move {
+                    let files = load.await;
+                    let _ = cx.update_window_entity(&view, |shell, window, cx| {
+                        shell.apply_legacy_rows(generation, files, window, cx);
+                    });
+                }
+            })
+            .detach();
+    }
+
+    fn apply_legacy_rows(
+        &mut self,
+        generation: u64,
+        files: Vec<DiscoveredSceneFile>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.legacy_rows_pending || self.legacy_rows_generation != generation {
+            return;
+        }
+        let rows = build_rows_from_discovered_files(files, &mut self.next_row_id);
+        self.replace_rows(rows);
+        self.legacy_rows_pending = false;
+        if matches!(
+            self.status_message,
+            Some(BannerMessage::WorkspaceFilesLoading)
+        ) {
+            self.status_message = None;
+        }
+        self.refresh_file_table(cx);
+        for index in 0..self.rows.len() {
+            self.request_path_resolution_refresh(self.rows[index].id, cx);
+        }
+        self.start_progressive_cache_restore(window, cx);
+        self.state
+            .replace_workspace_paths(self.rows.iter().map(|row| row.path.clone()));
+        self.persist();
+        cx.notify();
+    }
+
     pub(super) fn clear_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.block_workspace_change_while_saving(cx) {
             return;
@@ -408,6 +467,7 @@ impl GuiShell {
     }
 
     pub(super) fn cancel_workspace_scan(&mut self) {
+        self.legacy_rows_pending = false;
         self.workspace_probe_generation = self.workspace_probe_generation.wrapping_add(1);
         self.workspace_scan_state.startup_probe_timed_out = false;
         self.workspace_scan_state.generation = self.workspace_scan_state.generation.wrapping_add(1);

@@ -104,6 +104,7 @@
   "banner.persist_failed": "Failed to persist state: {error}",
   "banner.cache_purged": "Cache purged",
   "banner.select_files_first": "Select files first",
+  "banner.workspace_files_loading": "Loading files",
   "banner.workspace_cleared": "Workspace cleared",
   "banner.workspace_folder_checking": "Checking folder",
   "banner.workspace_scan_in_progress": "Scanning workspace...",

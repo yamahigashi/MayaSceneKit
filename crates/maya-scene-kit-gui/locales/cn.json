@@ -104,6 +104,7 @@
   "banner.persist_failed": "持久化状态失败：{error}",
   "banner.cache_purged": "已清除缓存",
   "banner.select_files_first": "请先选择文件",
+  "banner.workspace_files_loading": "正在加载文件",
   "banner.workspace_cleared": "已清空工作区",
   "banner.workspace_folder_checking": "正在检查文件夹",
   "banner.workspace_scan_in_progress": "正在扫描工作区...",

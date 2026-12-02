@@ -188,19 +188,13 @@ impl GuiShell {
         let replace_to_input = cx
             .new(|cx| InputState::new(window, cx).placeholder(i18n.text("placeholder.replace_to")));
         let path_edit_focus_handle = path_edit_input.read(cx).focus_handle(cx);
-        let mut next_row_id = 1u64;
         let observe_cache_root = analysis_cache_root.join("observe-v4");
         let audit_cache_root = analysis_cache_root.join("audit-v4");
         let plugin_registry = plugin_dir
             .as_ref()
             .map(|dir| PluginRegistry::load_from_dir(dir))
             .unwrap_or_default();
-        let rows = load_rows_from_state(&state, &mut next_row_id);
-        let row_id_to_index = rows
-            .iter()
-            .enumerate()
-            .map(|(index, row)| (row.id, index))
-            .collect();
+        let rows = Vec::new();
         let file_sort = FileTableSort {
             key: FileSortKey::Name,
             direction: ColumnSort::Ascending,
@@ -409,7 +403,7 @@ impl GuiShell {
             audit_allowed_total: 0,
             state,
             rows,
-            row_id_to_index,
+            row_id_to_index: HashMap::new(),
             visible_rows,
             menu_bar,
             focus_handle: cx.focus_handle(),
@@ -432,7 +426,7 @@ impl GuiShell {
             path_sort,
             path_order_snapshot: None,
             audit_sort,
-            next_row_id,
+            next_row_id: 1,
             selection_anchor: None,
             selected_auto_analyze_generation: 0,
             workspace_auto_analyze_generation: 0,
@@ -455,6 +449,8 @@ impl GuiShell {
             workspace_auto_analyze_started_at: None,
             file_table_viewport_range: 0..0,
             workspace_probe_generation: 0,
+            legacy_rows_pending: false,
+            legacy_rows_generation: 0,
             unavailable_startup_root: None,
             workspace_scan_state: WorkspaceScanState::default(),
             cache_restore_generation: 0,
@@ -519,7 +515,12 @@ impl GuiShell {
                 }
             }
         } else {
-            shell.start_progressive_cache_restore(window, cx);
+            let paths = shell.state.workspace_paths();
+            if paths.is_empty() {
+                shell.start_progressive_cache_restore(window, cx);
+            } else {
+                shell.start_legacy_rows_load(paths, window, cx);
+            }
         }
         shell
     }

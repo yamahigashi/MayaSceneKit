@@ -144,7 +144,7 @@ impl GuiShell {
     pub(super) fn prepared_persisted_state(&self, workspace_paths_dirty: bool) -> PersistedState {
         let mut state = self.state.clone();
         state.normalize_ignore_folder_settings();
-        if workspace_paths_dirty {
+        if workspace_paths_dirty && !self.legacy_rows_pending {
             state.replace_workspace_paths(self.rows.iter().map(|row| row.path.clone()));
         }
         state

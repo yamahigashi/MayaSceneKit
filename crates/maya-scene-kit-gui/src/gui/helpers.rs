@@ -1922,17 +1922,6 @@ pub(super) fn audit_severity_rank(severity: AuditSeverity) -> u8 {
     }
 }
 
-pub(super) fn build_rows_from_paths(paths: Vec<PathBuf>, next_row_id: &mut u64) -> Vec<SceneRow> {
-    let mut rows = Vec::new();
-    for path in paths {
-        if let Some(row) = SceneRow::from_path(*next_row_id, path) {
-            rows.push(row);
-            *next_row_id += 1;
-        }
-    }
-    rows
-}
-
 pub(super) fn build_rows_from_discovered_files(
     files: Vec<DiscoveredSceneFile>,
     next_row_id: &mut u64,
@@ -1994,14 +1983,6 @@ pub(super) fn reconcile_workspace_rows_from_discovered_files(
     (rows, changed_roots)
 }
 
-pub(super) fn load_rows_from_state(state: &PersistedState, next_row_id: &mut u64) -> Vec<SceneRow> {
-    if state.workspace_root_path().is_some() {
-        return Vec::new();
-    }
-
-    build_rows_from_paths(state.workspace_paths(), next_row_id)
-}
-
 pub(super) fn should_ignore_workspace_directory(path: &Path, state: &PersistedState) -> bool {
     state.ignore_folder_names_enabled
         && path
@@ -2028,6 +2009,35 @@ pub(super) fn collect_scene_files_recursively(
             .into_iter()
             .map(|scene| scene.path),
     );
+}
+
+pub(super) fn discover_listed_scene_files(paths: Vec<PathBuf>) -> Vec<DiscoveredSceneFile> {
+    paths.into_iter().filter_map(discover_scene_file).collect()
+}
+
+pub(super) fn discover_scene_file(path: PathBuf) -> Option<DiscoveredSceneFile> {
+    let metadata = scene_file_metadata(&path)?;
+    Some(discovered_file(path, metadata))
+}
+
+fn scene_file_metadata(path: &Path) -> Option<fs::Metadata> {
+    detect_format(path)?;
+    let metadata = fs::metadata(path).ok()?;
+    metadata.is_file().then_some(metadata)
+}
+
+fn discovered_file(path: PathBuf, metadata: fs::Metadata) -> DiscoveredSceneFile {
+    DiscoveredSceneFile {
+        name: path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or("scene")
+            .to_string(),
+        size: metadata.len(),
+        modified: metadata.modified().ok(),
+        scene_workspace_root: find_scene_workspace_root(&path), // path-io: scene-location
+        path,
+    }
 }
 
 pub(super) fn discover_workspace_scene_files(
@@ -2074,26 +2084,12 @@ fn discover_workspace_scene_files_recursively(
             );
             continue;
         }
-        if detect_format(&path).is_none() {
-            continue;
-        }
-        let Ok(metadata) = fs::metadata(&path) else {
+        let Some(metadata) = scene_file_metadata(&path) else {
             continue;
         };
-        if !metadata.is_file() || !visited_files.insert(workspace_scan_identity(&path)) {
-            continue;
+        if visited_files.insert(workspace_scan_identity(&path)) {
+            out.push(discovered_file(path, metadata));
         }
-        out.push(DiscoveredSceneFile {
-            name: path
-                .file_name()
-                .and_then(|value| value.to_str())
-                .unwrap_or("scene")
-                .to_string(),
-            size: metadata.len(),
-            modified: metadata.modified().ok(),
-            scene_workspace_root: find_scene_workspace_root(&path), // path-io: scene-location
-            path,
-        });
     }
 }
 
@@ -2457,6 +2453,7 @@ pub(super) fn render_banner_message(i18n: &I18n, message: &BannerMessage) -> Str
                 ("elapsed", format_elapsed_seconds(*elapsed)),
             ],
         ),
+        BannerMessage::WorkspaceFilesLoading => i18n.text("banner.workspace_files_loading"),
         BannerMessage::WorkspaceCleared => i18n.text("banner.workspace_cleared"),
         BannerMessage::PathCollectCompleted {
             copied,

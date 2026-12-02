@@ -275,6 +275,8 @@ struct GuiShell {
     file_table_viewport_range: Range<usize>,
     workspace_scan_state: WorkspaceScanState,
     workspace_probe_generation: u64,
+    legacy_rows_pending: bool,
+    legacy_rows_generation: u64,
     unavailable_startup_root: Option<PathBuf>,
     cache_restore_generation: u64,
     cache_restore_state: CacheRestoreState,
@@ -1233,6 +1235,7 @@ enum BannerMessage {
         count: usize,
         elapsed: Duration,
     },
+    WorkspaceFilesLoading,
     WorkspaceCleared,
     PathCollectCompleted {
         copied: usize,
@@ -1414,26 +1417,9 @@ impl SceneRow {
         }
     }
 
+    #[cfg(test)]
     fn from_path(id: u64, path: PathBuf) -> Option<Self> {
-        let metadata = fs::metadata(&path).ok()?;
-        if !metadata.is_file() {
-            return None;
-        }
-        detect_format(&path)?;
-        let scene_workspace_root = find_scene_workspace_root(&path); // path-io: scene-location
-        Some(Self {
-            id,
-            name: path
-                .file_name()
-                .and_then(|value| value.to_str())
-                .unwrap_or("scene")
-                .to_string(),
-            modified: metadata.modified().ok(),
-            size: metadata.len(),
-            path,
-            scene_workspace_root,
-            ..Self::new_unloaded_row(id)
-        })
+        discover_scene_file(path).map(|file| Self::from_discovered_file(id, file))
     }
 
     fn from_discovered_file(id: u64, file: DiscoveredSceneFile) -> Self {

@@ -22,6 +22,7 @@ pub(in crate::gui) enum PathTaskKind {
     SearchWalk,
     DialogProbe,
     WorkspaceProbe,
+    LegacyRows,
     PickFile,
     Collect,
     CollectDialogCheck,

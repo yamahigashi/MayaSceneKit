@@ -19178,3 +19178,165 @@ mod workspace_folder_tests {
         });
     }
 }
+
+mod legacy_rows_tests {
+    use super::*;
+    use crate::gui::path::background::{PathTaskKind, hold_path_task};
+
+    fn open<'a>(
+        cx: &'a mut TestAppContext,
+        root: &Path,
+        cache: bool,
+    ) -> (Entity<GuiShell>, &'a mut VisualTestContext, impl FnOnce()) {
+        cx.update(init_gui_app);
+        let mut state = test_state(root, "");
+        state.workspace_root = None;
+        state.analysis_cache_enabled = cache;
+        state.replace_workspace_paths(
+            ["Sample.ma", "Example.mb", "Missing.ma", "Sample.txt"].map(|name| root.join(name)),
+        );
+        write_cached_scene(&root.join("Sample.ma"));
+        fs::write(root.join("Example.mb"), "").unwrap();
+        fs::write(root.join("Sample.txt"), "").unwrap();
+        let release = hold_path_task(PathTaskKind::LegacyRows);
+        let mut view = None;
+        let (_, visual) = cx.add_window_view(|window, cx| {
+            let menu = TopMenuBar::new(window, cx);
+            let shell =
+                cx.new(|cx| GuiShell::new_for_test(menu, window, cx, state, root.join("cache")));
+            view = Some(shell.clone());
+            Root::new(shell, window, cx)
+        });
+        (view.unwrap(), visual, release)
+    }
+
+    #[gpui::test]
+    fn legacy_rows_load_in_list_order(cx: &mut TestAppContext) {
+        let dir = tempdir().unwrap();
+        let (view, cx, release) = open(cx, dir.path(), false);
+        cx.run_until_parked();
+        view.update_in(cx, |shell, window, cx| {
+            assert!(shell.rows.is_empty());
+            shell.set_tab(ResultTab::Paths, window, cx);
+            assert_eq!(shell.state.active_tab, ResultTab::Paths);
+            assert_eq!(
+                render_banner_message(&shell.i18n(), shell.status_message.as_ref().unwrap()),
+                "Loading files"
+            );
+        });
+        release();
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell
+                    .rows
+                    .iter()
+                    .map(|r| r.name.as_str())
+                    .collect::<Vec<_>>(),
+                ["Sample.ma", "Example.mb"]
+            )
+        });
+    }
+
+    #[gpui::test]
+    fn legacy_rows_preserve_persisted_paths_until_ready(cx: &mut TestAppContext) {
+        let dir = tempdir().unwrap();
+        let (view, cx, release) = open(cx, dir.path(), false);
+        view.update(cx, |shell, _| {
+            shell.persist();
+            for dirty in [false, true] {
+                assert_eq!(
+                    shell.prepared_persisted_state(dirty).workspace_paths(),
+                    ["Sample.ma", "Example.mb", "Missing.ma", "Sample.txt"]
+                        .map(|name| dir.path().join(name))
+                );
+            }
+        });
+        release();
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            for dirty in [false, true] {
+                assert_eq!(
+                    shell.prepared_persisted_state(dirty).workspace_paths(),
+                    ["Sample.ma", "Example.mb"].map(|name| dir.path().join(name))
+                );
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn legacy_rows_restore_cached_audit(cx: &mut TestAppContext) {
+        let dir = tempdir().unwrap();
+        let (view, cx, release) = open(cx, dir.path(), true);
+        view.read_with(cx, |shell, _| {
+            assert!(shell.rows.is_empty());
+            let load = LoadOptions::default();
+            let options = AuditOptions::strict_default();
+            let report = audit_script_nodes_with_options(
+                dir.path().join("Sample.ma"),
+                &shell.audit_plan,
+                &load,
+                options,
+            )
+            .unwrap();
+            let snapshot = AuditedSceneSnapshot::new(
+                report,
+                options,
+                shell.audit_plan_fingerprint.clone(),
+                &load,
+            )
+            .unwrap()
+            .unwrap();
+            AuditCacheStore::new(&shell.audit_cache_root, &load)
+                .save(&snapshot)
+                .unwrap();
+        });
+        release();
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| assert!(shell.rows[0].audit_report.is_some()));
+    }
+
+    #[gpui::test]
+    fn legacy_rows_refresh_selectable_file_table(cx: &mut TestAppContext) {
+        let dir = tempdir().unwrap();
+        let (view, cx, release) = open(cx, dir.path(), false);
+        view.read_with(cx, |shell, cx| {
+            assert!(shell.file_table.read(cx).delegate().rows.is_empty())
+        });
+        release();
+        cx.run_until_parked();
+        view.update_in(cx, |shell, window, cx| {
+            let rows = &shell.file_table.read(cx).delegate().rows;
+            assert_eq!(
+                rows.iter()
+                    .map(|row| Path::new(&row.name))
+                    .collect::<Vec<_>>(),
+                ["Example.mb", "Sample.ma"].map(|name| dir.path().join(name))
+            );
+            shell.select_row_by_id(rows[0].id, Default::default(), window, cx);
+            assert!(shell.rows[1].selected);
+            assert!(shell.status_message.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn legacy_rows_discard_result_after_folder_selection(cx: &mut TestAppContext) {
+        let dir = tempdir().unwrap();
+        let folder = dir.path().join("Example");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("TestScene.ma"), "").unwrap();
+        let (view, cx, release) = open(cx, dir.path(), false);
+        view.update_in(cx, |shell, window, cx| {
+            assert!(shell.rows.is_empty());
+            shell.set_workspace_folder(folder.clone(), window, cx);
+        });
+        cx.run_until_parked();
+        release();
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.state.workspace_root.as_ref(), Some(&folder));
+            assert_eq!(shell.rows.len(), 1);
+            assert_eq!(shell.rows[0].path, folder.join("TestScene.ma"));
+        });
+    }
+}

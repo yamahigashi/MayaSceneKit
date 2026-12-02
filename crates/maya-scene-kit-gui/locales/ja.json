@@ -104,6 +104,7 @@
   "banner.persist_failed": "状態保存に失敗しました: {error}",
   "banner.cache_purged": "キャッシュを削除しました",
   "banner.select_files_first": "先にファイルを選択してください",
+  "banner.workspace_files_loading": "ファイルを読み込み中",
   "banner.workspace_cleared": "ワークスペースをクリアしました",
   "banner.workspace_folder_checking": "フォルダーを確認中",
   "banner.workspace_scan_in_progress": "ワークスペースを走査しています...",
