@@ -81,19 +81,7 @@ struct PathCommands {
     unterminated_tail_from: Option<usize>,
 }
 
-fn source_width(data: &[u8], offset: usize, encoding: SourceEncoding) -> usize {
-    let lead = match encoding {
-        SourceEncoding::Utf8 => false,
-        SourceEncoding::Cp932 => matches!(data[offset], 0x81..=0x9f | 0xe0..=0xfc),
-        SourceEncoding::Gbk => matches!(data[offset], 0x81..=0xfe),
-    };
-    let trail = data.get(offset + 1).is_some_and(|byte| match encoding {
-        SourceEncoding::Utf8 => false,
-        SourceEncoding::Cp932 => matches!(byte, 0x40..=0x7e | 0x80..=0xfc),
-        SourceEncoding::Gbk => matches!(byte, 0x40..=0x7e | 0x80..=0xfe),
-    });
-    if lead && trail { 2 } else { 1 }
-}
+use crate::mel::source_width;
 
 static PATH_COMMAND_DELIMITER: once_cell::sync::Lazy<regex::bytes::Regex> =
     once_cell::sync::Lazy::new(|| regex::bytes::Regex::new(r#"[";/\r\n]"#).unwrap());
@@ -379,6 +367,9 @@ fn path_codec(encoding: SourceEncoding) -> &'static encoding_rs::Encoding {
         SourceEncoding::Utf8 => encoding_rs::UTF_8,
         SourceEncoding::Cp932 => encoding_rs::SHIFT_JIS,
         SourceEncoding::Gbk => encoding_rs::GBK,
+        SourceEncoding::Cp949 => encoding_rs::EUC_KR,
+        SourceEncoding::Cp950 => encoding_rs::BIG5,
+        SourceEncoding::Windows1252 => encoding_rs::WINDOWS_1252,
     }
 }
 

@@ -139,6 +139,9 @@ pub enum MelSourceEncoding {
     Utf8,
     Cp932,
     Gbk,
+    Cp949,
+    Cp950,
+    Windows1252,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -831,9 +834,11 @@ pub(super) fn display_span(parse: &impl FullParseLike, range: TextRange) -> MelS
 
 pub(crate) fn source_width(data: &[u8], offset: usize, encoding: SourceEncoding) -> usize {
     let lead = match encoding {
-        SourceEncoding::Utf8 => false,
+        SourceEncoding::Utf8 | SourceEncoding::Windows1252 => false,
         SourceEncoding::Cp932 => matches!(data[offset], 0x81..=0x9f | 0xe0..=0xfc),
-        SourceEncoding::Gbk => matches!(data[offset], 0x81..=0xfe),
+        SourceEncoding::Gbk | SourceEncoding::Cp949 | SourceEncoding::Cp950 => {
+            matches!(data[offset], 0x81..=0xfe)
+        }
     };
     if lead && data.get(offset + 1).is_some_and(|byte| *byte != b'\n') {
         2
@@ -880,6 +885,9 @@ pub(super) fn map_source_encoding(encoding: SourceEncoding) -> MelSourceEncoding
         SourceEncoding::Utf8 => MelSourceEncoding::Utf8,
         SourceEncoding::Cp932 => MelSourceEncoding::Cp932,
         SourceEncoding::Gbk => MelSourceEncoding::Gbk,
+        SourceEncoding::Cp949 => MelSourceEncoding::Cp949,
+        SourceEncoding::Cp950 => MelSourceEncoding::Cp950,
+        SourceEncoding::Windows1252 => MelSourceEncoding::Windows1252,
     }
 }
 

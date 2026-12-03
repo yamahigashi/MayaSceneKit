@@ -479,6 +479,9 @@ fn map_light_source_encoding(encoding: SourceEncoding) -> MelSourceEncoding {
         SourceEncoding::Utf8 => MelSourceEncoding::Utf8,
         SourceEncoding::Cp932 => MelSourceEncoding::Cp932,
         SourceEncoding::Gbk => MelSourceEncoding::Gbk,
+        SourceEncoding::Cp949 => MelSourceEncoding::Cp949,
+        SourceEncoding::Cp950 => MelSourceEncoding::Cp950,
+        SourceEncoding::Windows1252 => MelSourceEncoding::Windows1252,
     }
 }
 

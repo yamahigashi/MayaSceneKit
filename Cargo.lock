@@ -3672,9 +3672,9 @@ dependencies = [
 
 [[package]]
 name = "maya-mel"
-version = "0.1.4"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1633d57d52af954e968c45c6ef56fde66efdd5e32567816ab41a4103a25a8826"
+checksum = "10421a97f9d230ac840ab1e5046349614df44cb83fb00226d497349306531f6b"
 dependencies = [
  "encoding_rs",
  "serde",
